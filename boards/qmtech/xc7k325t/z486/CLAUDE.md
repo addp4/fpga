@@ -1,0 +1,114 @@
+# z486 on QMTech XC7K325T
+
+Port of nand2mario's z486 (486-class CPU core) to QMTech Kintex-7 boards.
+Primary target: the QMTech XC7K325T **CM4 carrier** board (own FPGA + DDR3,
+CM4-style module socket), with no compute module fitted. Later: the standalone
+K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
+
+## Layout
+
+- `D:\git\fpga\boards\qmtech\xc7k325t\z486` — this project (scripts, top
+  levels, constraints), inside the `addp4/fpga` monorepo
+  (https://github.com/addp4/fpga, public, branch `main`). Commit only this
+  folder's files unless asked; the repo root `.gitignore` also applies (it
+  ignores `*.rpt`, so add `!` rules here to track a report).
+- `D:\git\z486_MiSTer\src\z486` — z486 CPU sources (submodule; newest copy).
+  `scripts/env.tcl` finds it by walking up from this folder; override with
+  `Z486_CPU_DIR`. Don't edit it in place: changes to CPU RTL go on a branch
+  in that submodule. Never commit z486 microcode/ROM images to the public
+  repo (not covered by z486's Apache license); builds copy them into build/.
+- `D:\git\z486_XL` — Xilinx (KV260) reference: AArch64 host services, DDR
+  bridge, `deps/z486-pc` PC chipset.
+- `D:\git\mega65-k325t-cm4`, `D:\git\mega65-core-k325t-cm4` (sparse: XDCs
+  only) — working MEGA65 port on the same carrier. Source of truth for pins:
+  `src/vhdl/qmtech-k325t-cm4.xdc`.
+- `D:\git\QMTECH_XC7K325T_CORE_BOARD` — core board manuals and schematic.
+
+## Hardware facts
+
+- Part `xc7k325tffg676-1` (slowest grade). First timing target 75–85 MHz;
+  100 MHz is a stretch.
+- Carrier: 50 MHz oscillator on F22; LEDs R26/P26/N26 = D2/D3/D7 (D7
+  confirmed on hardware; D2/D3 order assumed); buttons U26/V26 (polarity
+  unverified). D4 is the power LED. Chip marking shows no speed-grade line;
+  treat as -1. JTAG IDCODE 0x43651093. Pmods J11 (bank 15), J12/J13 (bank 14), all 3.3 V.
+- DDR3 (both boards): one Micron MT41K128M16, 16-bit, 256 MB. The carrier's
+  MIG config (`mega65-core-k325t-cm4/src/vhdl/qmtech-k325t-cm4_mig_ddr3.prj`)
+  runs it at 400 MHz (800 MT/s), 4:1 PHY (100 MHz user clock), 200 MHz ref
+  input, 1.5 V setting. Core board pinout differs; it has no MIG config yet.
+- Never build with pins for a different QMTech carrier: ~25 outputs would
+  fight the compute-module GPIO bus. Keep `UNUSEDPIN PULLUP`.
+- Fit a heatsink before long runs. Check die temperature through XADC.
+
+## Tools
+
+- Vivado 2026.2: `D:/xilinx/2026.2/Vivado/bin/vivado.bat`. Free BASIC
+  license at `%USERPROFILE%\.Xilinx\Xilinx.lic` (locked to a disk serial,
+  expires 2027-12-06). Windows, native (not WSL).
+- Synthesis spawns several child vivado.exe processes; a run that outlives
+  its shell keeps going, so check `tasklist` before starting another.
+- Newer z486 sources need the `default_nettype` workaround in `env.tcl`
+  (`data_access.sv`); report it upstream rather than patching the submodule.
+- Every script sources `scripts/env.tcl`, which sets the part and
+  `general.maxThreads 8`.
+- Run Vivado in batch mode from the repo root, in the background for anything
+  past synthesis, with output to a log file:
+  `vivado.bat -mode batch -nojournal -log build/<name>.log -source scripts/<x>.tcl -tclargs ...`
+- Use forward slashes in Tcl paths.
+- nasm 3.02 at `%LOCALAPPDATA%\bin\NASM` (not on PATH; the build finds it).
+  No Verilator yet.
+
+## Builds
+
+| Script | What | Args |
+|---|---|---|
+| `scripts/synth_cpu_ooc.tcl` | CPU alone, out-of-context | `<x87 0/1> <mhz> [synth\|impl]` |
+| `scripts/build_cm4_led_demo.tcl` | Bitstream: CPU runs x86 blink firmware from BRAM | `[mhz 50/75/80/100] [x87 0/1]` |
+| `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
+
+Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
+Vivado version and commit to `reports/runs.log` (tracked); copy reports worth
+keeping into `reports/`.
+
+## Results so far
+
+- 2026-12-05, CPU OOC, no x87, 100 MHz target, post-synthesis: 27.2K LUTs
+  (13% of K325T), 7.8K FFs, 16 RAMB36 + 9 RAMB18, 6 DSP. WNS -5.1 ns
+  (~66 MHz estimate). Worst path: 31 LUT levels from the segment descriptor
+  cache through decoder, data_access, address/data units, TLB,
+  microsequencer, dcache, hardwired control and microcode ROM back to the
+  descriptor cache's clock enable — a global stall/advance chain.
+- Same, after place and route (Explore directives): WNS -3.04 ns at
+  10 ns, ~76.7 MHz; 27.8K LUTs. Reports in build/cpu-ooc-100mhz-impl/.
+  Post-route `phys_opt_design -directive Explore` reached -2.81 ns (~78 MHz)
+  and then crashed Vivado 2026.2, reproducibly (twice); it now runs only
+  when `Z486_POSTROUTE_PHYSOPT` is set. Hold failures (WHS -0.28 ns) start
+  at OOC input ports with 0 ns input delay (e.g. a20_enable): OOC artifact.
+
+- 2026-12-05, `build_cm4_led_demo.tcl 75`: default directives missed by
+  0.19 ns; Explore directives pass (WNS +0.121, WHS +0.066). 24.9K LUTs,
+  33 BRAM tiles. Loaded over JTAG on the CM4 carrier: D7 heartbeat ~1 Hz,
+  D2/D3 flicker fast — z486 runs the x86 blink firmware on hardware.
+
+## Rules
+
+- Trust only the final post-route `report_timing_summary` (setup and hold),
+  never the router's log line.
+- Don't add `set_false_path`, `set_multicycle_path`, `set_max_delay
+  -datapath_only` or clock-group exceptions without asking me first. The only
+  existing ones: OOC `reset_n` input, LED outputs.
+- Treat RAM-inference and multi-driver warnings as errors until explained.
+- Don't upgrade Vivado mid timing closure; record the version with results.
+- Never program the board or write flash without asking.
+
+## Bring-up plan
+
+1. Part list has `xc7k325tffg676-1`; license works.
+2. QMTECH LED example on the core board (check pins before using it on the
+   carrier).
+3. `synth_cpu_ooc.tcl 0 100 synth`, then `1 100 impl` — utilization and
+   timing baseline.
+4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
+5. MIG DDR3 memory test → CPU + BIOS ROM + UART POST → L2 in front of DDR3.
+6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
+   keyboard → sound.
