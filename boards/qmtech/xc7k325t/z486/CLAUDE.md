@@ -32,6 +32,14 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
   confirmed on hardware; D2/D3 order assumed), active-low; buttons U26/V26 (polarity
   unverified). D4 is the power LED. Chip marking shows no speed-grade line;
   treat as -1. JTAG IDCODE 0x43651093. Pmods J11 (bank 15), J12/J13 (bank 14), all 3.3 V.
+  Pmod pinout: 1-4 and 7-10 signals, 5/11 GND, 6/12 3.3 V.
+- Debug UART: FT232RL USB-serial adapter = COM3 on the build PC, 115200 8N1,
+  wired to J13: pin 1 (A24, FPGA TX) -> adapter RX, pin 2 (B26, FPGA RX) <-
+  adapter TX, pin 5 GND. The adapter's TX idles at 3.7 V (above the bank's
+  recommended input maximum), so a Schottky diode sits in series on that wire,
+  cathode toward the adapter, with the FPGA's internal pull-up on B26
+  (`constraints/cm4_uart_j13.xdc`): keep PULLUP on that pin. Claude can read
+  and write COM3 from PowerShell (System.IO.Ports.SerialPort).
 - DDR3 (both boards): one Micron MT41K128M16, 16-bit, 256 MB. The carrier's
   MIG config (`mega65-core-k325t-cm4/src/vhdl/qmtech-k325t-cm4_mig_ddr3.prj`)
   runs it at 400 MHz (800 MT/s), 4:1 PHY (100 MHz user clock), 200 MHz ref
@@ -67,6 +75,7 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/synth_cpu_ooc.tcl` | CPU alone, out-of-context | `<x87 0/1> <mhz> [synth\|impl]` |
 | `scripts/build_cm4_led_demo.tcl` | Bitstream: CPU runs x86 blink firmware from BRAM | `[mhz 50/75/80/100] [x87 0/1]` |
 | `scripts/build_cm4_ddr3_test.tcl` | Bitstream: MIG + AXI tester over all 256 MB, no CPU | none |
+| `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
@@ -97,6 +106,8 @@ keeping into `reports/`.
   D2 about once a second, no errors (D3 steady). Die 39.4 °C after a few
   minutes of continuous traffic (31.7 °C with the CPU blink), no heatsink;
   rails nominal.
+- 2026-12-05, `build_cm4_uart_test.tcl`: banner received on COM3 once a
+  second and typed bytes echoed back, through the series diode.
 
 ## Rules
 
@@ -117,8 +128,8 @@ keeping into `reports/`.
 3. `synth_cpu_ooc.tcl 0 100 synth`, then `1 100 impl` — utilization and
    timing baseline.
 4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
-5. ~~MIG DDR3 memory test~~ (done) → UART (USB-serial on a Pmod, 3.3 V)
-   → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
+5. ~~MIG DDR3 memory test~~ (done) → ~~UART wiring test~~ (done) → x86
+   firmware prints through a UART I/O port → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
    clock converter → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
 6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
    keyboard → sound.
