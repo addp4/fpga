@@ -51,6 +51,13 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
   input, 1.5 V setting. Core board pinout differs; it has no MIG config yet.
   Ours: `ip/mig_ddr3.prj` (same pins/timing; AXI4 128-bit, 28-bit address,
   4-bit ID, XADC enabled), generated into build/ by `scripts/mig.tcl`.
+- The z486 CPU can use at most 128 MB: its L1 caches tag only 27 physical
+  address bits (`PHYS_ADDR_BITS` in `l1_cache.sv` and `l1_icache.sv`), so
+  higher addresses alias in the cache. The CPU builds decode RAM only below
+  0x08000000. Widening it to 32 bits is the right fix (two constants, no
+  extra BRAM), deferred for now (user, 2026-12-06): it means a patch on a
+  branch of the z486 submodule. The upper 128 MB of DDR3 is free for other
+  uses (a disk image, a framebuffer).
 - Never build with pins for a different QMTech carrier: ~25 outputs would
   fight the compute-module GPIO bus. Keep `UNUSEDPIN PULLUP`.
 - Fit a heatsink before long runs. Check die temperature through XADC.
@@ -82,7 +89,9 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_ddr3_test.tcl` | Bitstream: MIG + AXI tester over all 256 MB, no CPU | none |
 | `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
 | `scripts/build_cm4_cpu_uart.tcl` | Bitstream: z486 + 64 KB RAM/ROM + COM1, runs `firmware/hello.asm` | `[mhz] [x87] [nasm -D...]` |
+| `scripts/build_cm4_cpu_ddr3.tcl` | Bitstream: z486 with RAM in DDR3 (XL bridge, L2 off, AXI clock converter, MIG), runs `firmware/ddr3.asm`; `Z486_ILA=1` adds a bus ILA | `[mhz] [x87] [nasm -D...]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
+| `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
 Vivado version and commit to `reports/runs.log` (tracked); copy reports worth
@@ -120,6 +129,18 @@ keeping into `reports/`.
   every ~0.85 s (LOOP_DELAY 3,000,000). Echo works (after the J13 pull-up
   fix). COM1 has a one-byte receive register and no FIFO, so characters
   that arrive while the firmware is printing a tick line are dropped.
+- 2026-12-06, `build_cm4_cpu_ddr3.tcl 75`: z486 with RAM in DDR3 through
+  XL's bridge (L2 off), the AXI clock converter and the MIG. WNS +0.225, WHS
+  +0.028 (128 MB build); 31.8K LUTs, 36.5 BRAM tiles. The calibration-done
+  crossings use `xpm_cdc_single` (a plain 2-flop synchronizer failed
+  timing: ui_clk and cpu_clk are related clocks). On hardware: banner,
+  segment 0, 64-960 KB, 1 MB timing (posted write 11 CPU clocks per dword,
+  uncached read 21, ~280 ns; the same with CR0.CD/NW cleared), then 15
+  clean soak passes over 1-128 MB in 5 minutes (~20 s each, die 39 °C).
+  The first 256 MB build hung at 0x080F01A0: its
+  write aliased (27-bit L1 tags) onto the cached fill-loop code at
+  F000:01A0; found with the debug ILA (`Z486_ILA=1`,
+  `scripts/ila_capture.tcl`).
 
 ## Rules
 
@@ -130,7 +151,9 @@ keeping into `reports/`.
   existing ones: OOC `reset_n` input, LED outputs.
 - Treat RAM-inference and multi-driver warnings as errors until explained.
 - Don't upgrade Vivado mid timing closure; record the version with results.
-- Never program the board or write flash without asking.
+- Volatile JTAG loads (`scripts/program_jtag.tcl`, `scripts/ila_capture.tcl`) are OK
+  without asking (user, 2026-12-06). Never write the config flash without
+  asking.
 
 ## Bring-up plan
 
@@ -141,7 +164,8 @@ keeping into `reports/`.
    timing baseline.
 4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
 5. ~~MIG DDR3 memory test~~ (done) → ~~UART wiring test~~ (done) → ~~x86
-   firmware prints through a UART I/O port~~ (done) → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
-   clock converter → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
+   firmware prints through a UART I/O port~~ (done) → ~~CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
+   clock converter~~ (done, 128 MB) → PC chipset (z486-pc `system.sv`)
+   → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
 6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
    keyboard → sound.

@@ -59,7 +59,14 @@ z486_uart_soc #(
     .uart_rx     (uart_rx),
     .triple_fault(triple_fault),
     .dbg_cs      (),
-    .dbg_eip     ()
+    .dbg_eip     (),
+    .mem_valid   (), .mem_write(), .mem_addr(), .mem_din(), .mem_be(),
+    .mem_line_read(),
+    .mem_ready   (1'b0),
+    .mem_dout    (32'd0),
+    .mem_resp_valid(1'b0),
+    .mem_line_dout(128'd0),
+    .mem_line_resp_valid(1'b0)
 );
 
 logic [25:0] heartbeat;
