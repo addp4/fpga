@@ -27,38 +27,7 @@ set build_dir [file join $proj_dir build $label]
 file mkdir $build_dir
 copy_z486_images $cpu_dir $build_dir
 
-# Assemble blink.asm to a 64 KB image, then write one little-endian DWORD per
-# line, as the upstream boards/firmware/build.sh does with od.
-set asm [file join $cpu_dir boards firmware blink.asm]
-set bin [file join $build_dir blink.bin]
-# nasm: $NASM, else PATH, else the per-user location winget installs to.
-set nasm ""
-if {[info exists ::env(NASM)]} {
-    set nasm $::env(NASM)
-} elseif {[auto_execok nasm] ne ""} {
-    set nasm [lindex [auto_execok nasm] 0]
-} elseif {[info exists ::env(LOCALAPPDATA)] &&
-          [file exists [file join $::env(LOCALAPPDATA) bin NASM nasm.exe]]} {
-    set nasm [file join $::env(LOCALAPPDATA) bin NASM nasm.exe]
-} else {
-    error "nasm not found: install it, put it on PATH or set NASM"
-}
-if {[catch {exec $nasm -f bin -o $bin $asm} msg]} {
-    error "nasm failed: $msg"
-}
-if {[file size $bin] != 65536} {
-    error "firmware image is [file size $bin] bytes, expected 65536"
-}
-set in [open $bin rb]
-set data [read $in]
-close $in
-set out [open [file join $build_dir blink.hex] w]
-fconfigure $out -translation lf
-for {set i 0} {$i < 65536} {incr i 4} {
-    binary scan $data @${i}iu word
-    puts $out [format %08x $word]
-}
-close $out
+build_firmware [file join $cpu_dir boards firmware blink.asm] $build_dir blink
 
 read_z486_sources $cpu_dir $build_dir 1
 read_verilog -sv [file join $proj_dir rtl cm4_led_demo_top.sv]

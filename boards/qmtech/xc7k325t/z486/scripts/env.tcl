@@ -77,6 +77,41 @@ proc copy_z486_images {cpu_dir build_dir} {
     }
 }
 
+# Assemble a 16-bit x86 firmware source to a 64 KB image (<name>.bin) and a
+# hex file for $readmemh (<name>.hex, one little-endian DWORD per line, as
+# upstream boards/firmware/build.sh makes with od). Extra nasm arguments
+# (e.g. -DLOOP_DELAY=100) can follow.
+# nasm is found via $NASM, PATH, or the per-user location winget installs to.
+proc build_firmware {asm build_dir name args} {
+    if {[info exists ::env(NASM)]} {
+        set nasm $::env(NASM)
+    } elseif {[auto_execok nasm] ne ""} {
+        set nasm [lindex [auto_execok nasm] 0]
+    } elseif {[info exists ::env(LOCALAPPDATA)] &&
+              [file exists [file join $::env(LOCALAPPDATA) bin NASM nasm.exe]]} {
+        set nasm [file join $::env(LOCALAPPDATA) bin NASM nasm.exe]
+    } else {
+        error "nasm not found: install it, put it on PATH or set NASM"
+    }
+    set bin [file join $build_dir $name.bin]
+    if {[catch {exec $nasm -f bin {*}$args -o $bin $asm} msg]} {
+        error "nasm failed: $msg"
+    }
+    if {[file size $bin] != 65536} {
+        error "firmware image is [file size $bin] bytes, expected 65536"
+    }
+    set in [open $bin rb]
+    set data [read $in]
+    close $in
+    set out [open [file join $build_dir $name.hex] w]
+    fconfigure $out -translation lf
+    for {set i 0} {$i < 65536} {incr i 4} {
+        binary scan $data @${i}iu word
+        puts $out [format %08x $word]
+    }
+    close $out
+}
+
 # Append one line per run to reports/runs.log so progress survives sessions.
 proc log_run {proj_dir build_dir label} {
     set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]

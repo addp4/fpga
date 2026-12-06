@@ -5,3 +5,4 @@
 2026-12-05 20:27  cm4-ddr3-test                vivado=2026.2 commit=f31e2c4-dirty WNS=0.988 WHS=0.026 dir=cm4-ddr3-test
 2026-12-05 21:23  cm4-uart-test                vivado=2026.2 commit=473ed7d-dirty WNS=16.405 WHS=0.131 dir=cm4-uart-test
 2026-12-05 22:18  cm4-uart-test                vivado=2026.2 commit=473ed7d-dirty WNS=15.851 WHS=0.108 dir=cm4-uart-test
+2026-12-05 22:33  cm4-cpu-uart-75mhz           vivado=2026.2 commit=4bbb6a2-dirty WNS=0.475 WHS=0.054 dir=cm4-cpu-uart-75mhz

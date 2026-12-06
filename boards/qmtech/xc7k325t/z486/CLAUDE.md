@@ -40,6 +40,11 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
   cathode toward the adapter, with the FPGA's internal pull-up on B26
   (`constraints/cm4_uart_j13.xdc`): keep PULLUP on that pin. Claude can read
   and write COM3 from PowerShell (System.IO.Ports.SerialPort).
+  An external pull-up from J13 pin 2 to pin 6 (3.3 V) is fitted too: with
+  only the weak internal pull-up, B26 floated while the adapter idled high
+  and picked up the FPGA TX wire beside it, so the FPGA received its own
+  output and echo firmware looped forever (fixed 2026-12-05; 10/10 echo
+  trials clean afterwards, one with characters lost to RX overrun).
 - DDR3 (both boards): one Micron MT41K128M16, 16-bit, 256 MB. The carrier's
   MIG config (`mega65-core-k325t-cm4/src/vhdl/qmtech-k325t-cm4_mig_ddr3.prj`)
   runs it at 400 MHz (800 MT/s), 4:1 PHY (100 MHz user clock), 200 MHz ref
@@ -76,6 +81,7 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_led_demo.tcl` | Bitstream: CPU runs x86 blink firmware from BRAM | `[mhz 50/75/80/100] [x87 0/1]` |
 | `scripts/build_cm4_ddr3_test.tcl` | Bitstream: MIG + AXI tester over all 256 MB, no CPU | none |
 | `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
+| `scripts/build_cm4_cpu_uart.tcl` | Bitstream: z486 + 64 KB RAM/ROM + COM1, runs `firmware/hello.asm` | `[mhz] [x87] [nasm -D...]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
@@ -108,6 +114,12 @@ keeping into `reports/`.
   rails nominal.
 - 2026-12-05, `build_cm4_uart_test.tcl`: banner received on COM3 once a
   second and typed bytes echoed back, through the series diode.
+- 2026-12-05, `build_cm4_cpu_uart.tcl 75`: WNS +0.475, WHS +0.054; 24.7K
+  LUTs, 52.5 BRAM tiles. On hardware the x86 firmware prints its banner,
+  passes the 64 KB RAM test (word, complement, byte-enable) and prints a tick
+  every ~0.85 s (LOOP_DELAY 3,000,000). Echo works (after the J13 pull-up
+  fix). COM1 has a one-byte receive register and no FIFO, so characters
+  that arrive while the firmware is printing a tick line are dropped.
 
 ## Rules
 
@@ -128,8 +140,8 @@ keeping into `reports/`.
 3. `synth_cpu_ooc.tcl 0 100 synth`, then `1 100 impl` — utilization and
    timing baseline.
 4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
-5. ~~MIG DDR3 memory test~~ (done) → ~~UART wiring test~~ (done) → x86
-   firmware prints through a UART I/O port → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
+5. ~~MIG DDR3 memory test~~ (done) → ~~UART wiring test~~ (done) → ~~x86
+   firmware prints through a UART I/O port~~ (done) → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
    clock converter → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
 6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
    keyboard → sound.
