@@ -29,13 +29,15 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 - Part `xc7k325tffg676-1` (slowest grade). First timing target 75–85 MHz;
   100 MHz is a stretch.
 - Carrier: 50 MHz oscillator on F22; LEDs R26/P26/N26 = D2/D3/D7 (D7
-  confirmed on hardware; D2/D3 order assumed); buttons U26/V26 (polarity
+  confirmed on hardware; D2/D3 order assumed), active-low; buttons U26/V26 (polarity
   unverified). D4 is the power LED. Chip marking shows no speed-grade line;
   treat as -1. JTAG IDCODE 0x43651093. Pmods J11 (bank 15), J12/J13 (bank 14), all 3.3 V.
 - DDR3 (both boards): one Micron MT41K128M16, 16-bit, 256 MB. The carrier's
   MIG config (`mega65-core-k325t-cm4/src/vhdl/qmtech-k325t-cm4_mig_ddr3.prj`)
   runs it at 400 MHz (800 MT/s), 4:1 PHY (100 MHz user clock), 200 MHz ref
   input, 1.5 V setting. Core board pinout differs; it has no MIG config yet.
+  Ours: `ip/mig_ddr3.prj` (same pins/timing; AXI4 128-bit, 28-bit address,
+  4-bit ID, XADC enabled), generated into build/ by `scripts/mig.tcl`.
 - Never build with pins for a different QMTech carrier: ~25 outputs would
   fight the compute-module GPIO bus. Keep `UNUSEDPIN PULLUP`.
 - Fit a heatsink before long runs. Check die temperature through XADC.
@@ -64,6 +66,7 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 |---|---|---|
 | `scripts/synth_cpu_ooc.tcl` | CPU alone, out-of-context | `<x87 0/1> <mhz> [synth\|impl]` |
 | `scripts/build_cm4_led_demo.tcl` | Bitstream: CPU runs x86 blink firmware from BRAM | `[mhz 50/75/80/100] [x87 0/1]` |
+| `scripts/build_cm4_ddr3_test.tcl` | Bitstream: MIG + AXI tester over all 256 MB, no CPU | none |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
@@ -89,6 +92,11 @@ keeping into `reports/`.
   0.19 ns; Explore directives pass (WNS +0.121, WHS +0.066). 24.9K LUTs,
   33 BRAM tiles. Loaded over JTAG on the CM4 carrier: D7 heartbeat ~1 Hz,
   D2/D3 flicker fast — z486 runs the x86 blink firmware on hardware.
+- 2026-12-05, `build_cm4_ddr3_test.tcl`: WNS +0.988, WHS +0.026; 5.1K LUTs.
+  On hardware: calibration completes, full 256 MB write/read passes toggle
+  D2 about once a second, no errors (D3 steady). Die 39.4 °C after a few
+  minutes of continuous traffic (31.7 °C with the CPU blink), no heatsink;
+  rails nominal.
 
 ## Rules
 
@@ -109,6 +117,8 @@ keeping into `reports/`.
 3. `synth_cpu_ooc.tcl 0 100 synth`, then `1 100 impl` — utilization and
    timing baseline.
 4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
-5. MIG DDR3 memory test → CPU + BIOS ROM + UART POST → L2 in front of DDR3.
+5. ~~MIG DDR3 memory test~~ (done) → UART (USB-serial on a Pmod, 3.3 V)
+   → CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
+   clock converter → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
 6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
    keyboard → sound.

@@ -2,3 +2,4 @@
 2026-12-05 19:14  cpu-ooc-100mhz-impl-routed   vivado=2026.2 commit=nogit WNS=-3.040 WHS=-0.282 dir=cpu-ooc-100mhz-impl
 2026-12-05 19:36  cm4-led-demo-75mhz           vivado=2026.2 commit=nogit WNS=-0.189 WHS=0.076 dir=cm4-led-demo-75mhz
 2026-12-05 19:52  cm4-led-demo-75mhz           vivado=2026.2 commit=nogit WNS=0.121 WHS=0.066 dir=cm4-led-demo-75mhz
+2026-12-05 20:27  cm4-ddr3-test                vivado=2026.2 commit=f31e2c4-dirty WNS=0.988 WHS=0.026 dir=cm4-ddr3-test

@@ -12,15 +12,14 @@
 //   led[2]          heartbeat: bit 25 of a CPU-clock counter, so a period of
 //                   2^26 cycles (0.89 s at 75 MHz, 1.34 s at 50 MHz)
 // On the carrier: led[2] = D7; led[0], led[1] = D2, D3.
-// Polarity is not yet verified against the carrier schematic: if the LEDs
-// look inverted, flip LED_ACTIVE_LOW.
+// The carrier's LEDs are active-low (seen with the DDR3 test, 2026-12-05).
 
 module cm4_led_demo_top #(
     parameter [6:0] CPU_MHZ        = 7'd50,
     parameter real  CLKFBOUT_MULT  = 20.0,
     parameter real  CLKOUT_DIVIDE  = 20.0,
     parameter       ENABLE_X87     = 1'b0,
-    parameter       LED_ACTIVE_LOW = 1'b0
+    parameter       LED_ACTIVE_LOW = 1'b1
 ) (
     input  logic       clk_in,     // 50 MHz, pin F22
     output logic [2:0] led

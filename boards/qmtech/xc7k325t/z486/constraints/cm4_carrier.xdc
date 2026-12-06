@@ -20,6 +20,7 @@ create_clock -name clk_in -period 20.000 [get_ports clk_in]
 
 ## LEDs, the group of three below the FPGA. Seen on hardware 2026-12-05:
 ## N26 = D7. R26/P26 = D2/D3 (assumed in that order; not yet told apart).
+## Active-low: drive 0 to light.
 set_property -dict {PACKAGE_PIN R26 IOSTANDARD LVCMOS33} [get_ports {led[0]}]
 set_property -dict {PACKAGE_PIN P26 IOSTANDARD LVCMOS33} [get_ports {led[1]}]
 set_property -dict {PACKAGE_PIN N26 IOSTANDARD LVCMOS33} [get_ports {led[2]}]
