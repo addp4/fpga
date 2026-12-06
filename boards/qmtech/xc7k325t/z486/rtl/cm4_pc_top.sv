@@ -37,6 +37,12 @@ module cm4_pc_top #(
     output logic        uart_tx,
     input  logic        uart_rx,
 
+    // J12: SD card Pmod (Digilent order), native 4-bit bus
+    output logic        sd_clk,
+    inout  wire         sd_cmd,
+    inout  wire  [3:0]  sd_dat,
+    input  logic        sd_cd_n,
+
     inout  wire  [15:0] ddr3_dq,
     inout  wire  [1:0]  ddr3_dqs_n,
     inout  wire  [1:0]  ddr3_dqs_p,
@@ -96,10 +102,10 @@ always_ff @(posedge clk_sys or negedge locked)
     else         bridge_release <= {bridge_release[1:0], calib_cpu};
 assign bridge_reset_n = bridge_release[2];
 
-logic preload_done;
+logic preload_done, disk_ready;
 logic pc_reset;
 always_ff @(posedge clk_sys)
-    pc_reset <= !(bridge_reset_n && preload_done);
+    pc_reset <= !(bridge_reset_n && preload_done && disk_ready);
 initial pc_reset = 1'b1;
 
 // ---------------------------------------------------------------- memory
@@ -146,6 +152,47 @@ cm4_ddr3_mem ddr (
     .ddr3_cke, .ddr3_dm, .ddr3_odt
 );
 
+// ---------------------------------------------------------------- disk
+// SD card on J12 as the primary master hard disk: driver_sd in the 25 MHz
+// domain (sd_block_dev), the ATA host on system.sv's management bus.
+logic [15:0] mgmt_address, mgmt_writedata, mgmt_readdata;
+logic        mgmt_read, mgmt_write;
+logic [2:0]  ide0_request;
+logic        disk_present;
+logic [31:0] disk_sectors;
+logic        sd_init_done, sd_init_ok, sd_cmd_valid, sd_cmd_write, sd_busy;
+logic        sd_done, sd_error, sd_buf_we;
+logic [31:0] sd_cmd_lba, sd_buf_wdata, sd_buf_rdata;
+logic [4:0]  sd_cmd_count;
+logic [10:0] sd_buf_addr;
+logic        ev_cmd, ev_sd_error;
+logic [7:0]  ev_cmd_code;
+logic        card_present_n;
+
+xpm_cdc_single #(.DEST_SYNC_FF(3), .SRC_INPUT_REG(0)) cd_sync (
+    .src_clk(1'b0), .src_in(sd_cd_n), .dest_clk(clk_sys), .dest_out(card_present_n));
+
+sd_block_dev sd_dev (
+    .clk(clk_sys), .clk_sd(clk_audio), .sd_reset_n(locked),
+    .init_done(sd_init_done), .init_ok(sd_init_ok),
+    .cmd_valid(sd_cmd_valid), .cmd_write(sd_cmd_write), .cmd_lba(sd_cmd_lba),
+    .cmd_count(sd_cmd_count), .busy(sd_busy), .done(sd_done), .error(sd_error),
+    .buf_addr(sd_buf_addr), .buf_wdata(sd_buf_wdata), .buf_we(sd_buf_we),
+    .buf_rdata(sd_buf_rdata),
+    .sd_clk, .sd_cmd, .sd_dat);
+
+ata_sd_host ata (
+    .clk(clk_sys), .por(!bridge_reset_n), .pc_reset,
+    .card_present(!card_present_n),
+    .disk_ready, .disk_present, .disk_sectors,
+    .sd_init_done, .sd_init_ok, .sd_cmd_valid, .sd_cmd_write, .sd_cmd_lba,
+    .sd_cmd_count, .sd_busy, .sd_done, .sd_error,
+    .buf_addr(sd_buf_addr), .buf_wdata(sd_buf_wdata), .buf_we(sd_buf_we),
+    .buf_rdata(sd_buf_rdata),
+    .mgmt_address, .mgmt_read, .mgmt_write, .mgmt_writedata, .mgmt_readdata,
+    .ide_request(ide0_request),
+    .ev_cmd, .ev_cmd_code, .ev_sd_error);
+
 // ---------------------------------------------------------------- PC
 logic [7:0] dbg_uart_byte, post_code;
 logic       dbg_uart_we, post_write, bios_loaded;
@@ -171,7 +218,7 @@ system #(
     .software_reset     (),
     .clock_rate         (28'(SYS_FREQ)),
     .fdd_request        (),
-    .ide0_request       (),
+    .ide0_request       (ide0_request),
     .ide1_request       (),
     .floppy_wp          (2'b00),
     .joystick_dis       (2'b11),
@@ -181,11 +228,11 @@ system #(
     .joystick_ana_2     (16'd0),
     .joystick_mode      (3'd0),
     .joystick_timed     (2'd0),
-    .mgmt_address       (16'd0),
-    .mgmt_read          (1'b0),
-    .mgmt_readdata      (),
-    .mgmt_write         (1'b0),
-    .mgmt_writedata     (16'd0),
+    .mgmt_address       (mgmt_address),
+    .mgmt_read          (mgmt_read),
+    .mgmt_readdata      (mgmt_readdata),
+    .mgmt_write         (mgmt_write),
+    .mgmt_writedata     (mgmt_writedata),
 
     .ext_mem_busy       (1'b0),
     .ext_mem0_addr      (mem0_addr),
@@ -363,12 +410,57 @@ wire [7:0] post_char = post_index == 3'd1 ? "<" :
                        post_index == 3'd3 ? hex_char(post_latched[3:0]) : ">";
 wire        post_active = post_index != 3'd0;
 
-// Priority: banner, BIOS debug byte, POST printer (which waits its turn).
-wire        enqueue_src = banner_active || dbg_uart_we || post_active;
+// Disk messages: the probe result after each banner ("[SD nnnnnnnn]" with
+// the disk size in sectors, "[SD none]" or "[SD init error]"), "{cc}" for
+// each ATA command other than read/write sectors, "{!}" for an SD error.
+// One message at a time; events that arrive while one prints are dropped.
+logic [8*16-1:0] msg;                // next character in the top byte
+logic [4:0]      msg_len;
+wire             msg_active = msg_len != 0;
+wire [7:0]       msg_char   = msg[8*16-1 -: 8];
+
+function automatic logic [8*8-1:0] hex32(input logic [31:0] v);
+    logic [8*8-1:0] s;
+    for (int i = 0; i < 8; i++) s[8*(7-i) +: 8] = hex_char(v[4*(7-i) +: 4]);
+    return s;
+endfunction
+
+// Priority: banner, BIOS debug byte, POST printer, disk messages (the
+// printers wait their turn).
+wire        enqueue_src = banner_active || dbg_uart_we || post_active || msg_active;
 wire        enqueue = enqueue_src && fifo_count < 13'd4096;
 wire [7:0]  enqueue_byte  = banner_active ? banner_char :
-                            dbg_uart_we   ? dbg_uart_byte : post_char;
+                            dbg_uart_we   ? dbg_uart_byte :
+                            post_active   ? post_char : msg_char;
 wire        post_step = post_active && !banner_active && !dbg_uart_we;
+wire        msg_step  = msg_active && !post_active && !banner_active && !dbg_uart_we;
+
+always_ff @(posedge clk_sys) begin
+    if (msg_step) begin
+        msg     <= msg << 8;
+        msg_len <= msg_len - 1'b1;
+    end else if (!msg_active) begin
+        if (pc_reset_q && !pc_reset) begin
+            if (disk_present) begin
+                msg     <= {"[SD ", hex32(disk_sectors), "]", 8'h0d, 8'h0a, 8'd0};
+                msg_len <= 5'd15;
+            end else if (sd_init_done && !sd_init_ok && !card_present_n) begin
+                msg     <= {"[SD init error]", 8'h0d};
+                msg_len <= 5'd16;
+            end else begin
+                msg     <= {"[SD none]", 8'h0d, 8'h0a, 40'd0};
+                msg_len <= 5'd11;
+            end
+        end else if (ev_cmd) begin
+            msg     <= {"{", hex_char(ev_cmd_code[7:4]), hex_char(ev_cmd_code[3:0]), "}", 96'd0};
+            msg_len <= 5'd4;
+        end else if (ev_sd_error) begin
+            msg     <= {"{!}", 104'd0};
+            msg_len <= 5'd3;
+        end
+    end
+end
+initial msg_len = '0;
 
 always_ff @(posedge clk_sys) begin
     if (pc_reset) begin

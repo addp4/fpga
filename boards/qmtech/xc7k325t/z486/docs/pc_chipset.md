@@ -59,6 +59,35 @@ Boot failed: could not read the boot disk
 FATAL: No bootable device.
 ```
 
+## Disk (SD card on J12)
+
+A Digilent PmodMicroSD in J12 is the primary master hard disk. The whole
+card is the disk: write a raw image to it (dd, Win32 Disk Imager, Rufus in
+DD mode). The card must be SDHC or SDXC (4 GB and up): `driver_sd` does not
+handle standard-capacity cards. The board's own microSD slot (J9) is wired
+to the CM4 socket, not the FPGA.
+
+- `rtl/sd_block_dev.sv`: the chipset's native 4-bit SD driver
+  (`src/soc/driver_sd`, from ao486) in the 25 MHz domain, so the card clock
+  is 12.5 MHz. The driver has no slow identification phase; ao486 ran it at
+  15 MHz. There is an 8 KB sector buffer between the domains, and XPM
+  handshakes carry commands and results.
+- `rtl/ata_sd_host.sv`: answers IDE0's requests on `system.sv`'s management
+  bus, as Main_MiSTer does on MiSTer. Its commands follow z486_MiSTer's
+  Verilator host model (`verilator/ide_hps.cpp`): IDENTIFY, READ/WRITE
+  SECTORS, INITIALIZE DEVICE PARAMETERS, RECALIBRATE and READ VERIFY.
+  Anything else is aborted. Reads fetch up to 16 sectors ahead.
+- Probe at power-up: card init, then sector 0. The disk size is the largest
+  partition end in the MBR, or 504 MB without a valid MBR, since the driver
+  can't read the card's capacity. Geometry is 16 heads × 63 sectors. The PC
+  stays in reset until the probe ends.
+- Log: `[SD nnnnnnnn]` (size in sectors, hex), `[SD none]` or
+  `[SD init error]` after the banner. Also `{cc}` for each ATA command
+  other than read or write, and `{!}` for an SD error.
+- Test: `sim/run_tb_ata.sh` runs the host against the real `ide.v`.
+- First disk: `freedos.img` from z486_MiSTer `verilator/freedos.zip`
+  (32 MB, one FAT16 partition, 16×63 geometry).
+
 ## Notes
 
 - Without a keyboard, `keyboard_init` panics (`Keyboard error`).

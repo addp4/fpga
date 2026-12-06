@@ -23,6 +23,9 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
   only) — working MEGA65 port on the same carrier. Source of truth for pins:
   `src/vhdl/qmtech-k325t-cm4.xdc`.
 - `D:\git\QMTECH_XC7K325T_CORE_BOARD` — core board manuals and schematic.
+- `D:\git\QMTECH_Kintex-7_Development_Board` — this carrier's manuals and
+  schematic (`hardware/QMTECH-XC7K325T-DEVELOPMENT-BOARD_SCHEMATIC_20231120_V01.pdf`;
+  QMTech calls the CM4 carrier the "Development Board").
 
 ## Hardware facts
 
@@ -58,6 +61,11 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
   extra BRAM), deferred for now (user, 2026-12-06): it means a patch on a
   branch of the z486 submodule. The upper 128 MB of DDR3 is free for other
   uses (a disk image, a framebuffer).
+- The carrier's microSD slot J9 is wired only to the CM4 socket (SD_CLK,
+  SD_CMD, SD_D0-3 to JP3; power switched by the module's SD_PWR_ON, from
+  3V3_CM4), not to the FPGA (schematic sheet 2). The FPGA's SD card goes on
+  a Digilent PmodMicroSD in J12 (`constraints/cm4_sd_j12.xdc`; Pmod on
+  order, 2026-12-06).
 - Never build with pins for a different QMTech carrier: ~25 outputs would
   fight the compute-module GPIO bus. Keep `UNUSEDPIN PULLUP`.
 - Fit a heatsink before long runs. Check die temperature through XADC.
@@ -90,8 +98,9 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
 | `scripts/build_cm4_cpu_uart.tcl` | Bitstream: z486 + 64 KB RAM/ROM + COM1, runs `firmware/hello.asm` | `[mhz] [x87] [nasm -D...]` |
 | `scripts/build_cm4_cpu_ddr3.tcl` | Bitstream: z486 with RAM in DDR3 (XL bridge, L2 off, AXI clock converter, MIG), runs `firmware/ddr3.asm`; `Z486_ILA=1` adds a bus ILA | `[mhz] [x87] [nasm -D...]` |
-| `scripts/build_cm4_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on J13. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output | `[mhz] [x87]` |
+| `scripts/build_cm4_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on J13, SD card on J12 as the IDE hard disk. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output | `[mhz] [x87]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
+| `sim/run_tb_ata.sh` | xsim: `ata_sd_host` against z486_MiSTer's `ide.v` (probe, IDENTIFY, read, write) | none |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
@@ -149,6 +158,12 @@ keeping into `reports/`.
   keyless PS/2 keyboard (without it, `Keyboard error` panic), and the BIOS
   console patch (`build_cm4_pc.tcl`), since this BIOS prints only through
   INT 10h. See `docs/pc_chipset.md`.
+- 2026-12-06, SD disk for `build_cm4_pc.tcl`: `sd_block_dev` (driver_sd at
+  25 MHz) and `ata_sd_host` (ATA in RTL). `sim/run_tb_ata.sh` passes; the
+  build meets timing (WNS +0.246, WHS +0.055). Not tested on hardware yet:
+  waiting for a PmodMicroSD for J12 (J9 is not wired to the FPGA).
+  `build/freedos.img` (from z486_MiSTer/verilator/freedos.zip) is the first
+  disk to try.
 
 ## Rules
 

@@ -162,9 +162,12 @@ read_verilog -sv [list \
     [file join $proj_dir rtl cm4_ddr3_mem.sv] \
     [file join $proj_dir rtl bios_preload.sv] \
     [file join $proj_dir rtl ps2_kbd_responder.sv] \
+    [file join $proj_dir rtl sd_block_dev.sv] \
+    [file join $proj_dir rtl ata_sd_host.sv] \
     [file join $proj_dir rtl cm4_pc_top.sv]]
 read_xdc [file join $proj_dir constraints cm4_carrier.xdc]
 read_xdc [file join $proj_dir constraints cm4_uart_j13.xdc]
+read_xdc [file join $proj_dir constraints cm4_sd_j12.xdc]
 
 cd $build_dir
 synth_design -top cm4_pc_top -part $part \
