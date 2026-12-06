@@ -90,6 +90,7 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
 | `scripts/build_cm4_cpu_uart.tcl` | Bitstream: z486 + 64 KB RAM/ROM + COM1, runs `firmware/hello.asm` | `[mhz] [x87] [nasm -D...]` |
 | `scripts/build_cm4_cpu_ddr3.tcl` | Bitstream: z486 with RAM in DDR3 (XL bridge, L2 off, AXI clock converter, MIG), runs `firmware/ddr3.asm`; `Z486_ILA=1` adds a bus ILA | `[mhz] [x87] [nasm -D...]` |
+| `scripts/build_cm4_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on J13. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output | `[mhz] [x87]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 
@@ -141,6 +142,13 @@ keeping into `reports/`.
   write aliased (27-bit L1 tags) onto the cached fill-loop code at
   F000:01A0; found with the debug ILA (`Z486_ILA=1`,
   `scripts/ila_capture.tcl`).
+- 2026-12-06, `build_cm4_pc.tcl 75`: the z486-pc chipset (`system.sv`) on
+  DDR3. WNS +0.028, WHS +0.053 (thin); 38.3K LUTs, 111 BRAM tiles. On
+  hardware the Bochs BIOS POSTs fully: banner, keyboard OK, no drives,
+  "Booting from Hard Disk... FATAL: No bootable device." Needed: the
+  keyless PS/2 keyboard (without it, `Keyboard error` panic), and the BIOS
+  console patch (`build_cm4_pc.tcl`), since this BIOS prints only through
+  INT 10h. See `docs/pc_chipset.md`.
 
 ## Rules
 
@@ -165,7 +173,8 @@ keeping into `reports/`.
 4. `build_cm4_led_demo.tcl 50` — first z486 code running on the carrier.
 5. ~~MIG DDR3 memory test~~ (done) → ~~UART wiring test~~ (done) → ~~x86
    firmware prints through a UART I/O port~~ (done) → ~~CPU on DDR3 via XL's `z486_ddr_axi_bridge` with `L2_ENABLE=0` + AXI
-   clock converter~~ (done, 128 MB) → PC chipset (z486-pc `system.sv`)
-   → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
-6. Video (VGA or Sipeed DVI Pmod on J11) → disk via soft core or CM module →
-   keyboard → sound.
+   clock converter~~ (done, 128 MB) → ~~PC chipset (z486-pc `system.sv`),
+   BIOS POST~~ (done) → disk source (BIOS boots) → 16550 COM1 on IRQ4 (Linux
+   console) → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
+6. Video (VGA or Sipeed DVI Pmod on J11) → real keyboard (or keys from COM3
+   through `ps2_kbd_responder`'s key port) → sound.

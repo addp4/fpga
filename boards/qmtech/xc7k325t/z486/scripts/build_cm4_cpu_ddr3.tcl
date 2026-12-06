@@ -66,6 +66,7 @@ read_verilog -sv [list \
     $bridge_src \
     [file join $proj_dir rtl uart.sv] \
     [file join $proj_dir rtl z486_uart_soc.sv] \
+    [file join $proj_dir rtl cm4_ddr3_mem.sv] \
     [file join $proj_dir rtl cm4_cpu_ddr3_top.sv]]
 read_xdc [file join $proj_dir constraints cm4_carrier.xdc]
 read_xdc [file join $proj_dir constraints cm4_uart_j13.xdc]

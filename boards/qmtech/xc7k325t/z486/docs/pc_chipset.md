@@ -1,0 +1,79 @@
+# z486 PC chipset on the CM4 carrier
+
+The z486-pc chipset (`system.sv` from z486_MiSTer `src/`) runs on the
+carrier with its RAM in DDR3. There is no video, disk or sound yet. The
+BIOS POSTs and stops at "No bootable device".
+
+```mermaid
+flowchart TB
+    osc["50 MHz oscillator"] --> mmcm["MMCM"]
+    mmcm -- "75 MHz clk_sys" --> pc
+    mmcm -- "200 MHz" --> mig
+
+    subgraph sys_dom ["clk_sys 75 MHz"]
+        pre["bios_preload (new)<br/>ROM window from BRAM"] -- "aux, before reset" --> br
+        pc["system.sv (z486-pc)<br/>CPU, PIC, PIT, RTC, 8042, DMA, IDE, VGA"]
+        pc -- "ext_mem0 CPU / ext_mem1 DMA / ddram aux" --> br["cm4_ddr3_mem<br/>z486_ddr_axi_bridge, L2 off"]
+        kbd["ps2_kbd_responder (new)<br/>keyless keyboard"] <--> pc
+        pc -- "port 0x402, watchdog, POST codes" --> log["debug log FIFO 4 KB"]
+        log --> tx["UART TX 115200<br/>J13 → COM3"]
+    end
+
+    br --> cc["AXI clock converter"] --> mig["MIG, ui_clk 100 MHz"] <--> ddr["DDR3 256 MB"]
+
+    classDef new fill:#FAECE7,stroke:#993C1D,color:#712B13
+    classDef ip fill:#E1F5EE,stroke:#0F6E56,color:#085041
+    class pre,kbd new
+    class cc,mig,mmcm ip
+```
+
+## Boot
+
+1. The MIG calibrates. `bios_preload` then writes the 256 KB ROM window
+   (VGA BIOS at 0xC0000, zeros, PC BIOS at 0xF0000) into DDR3 at 0x300C0000
+   through the bridge's aux port. This is where MiSTer's HPS stages it.
+2. `system.sv` leaves reset. Its boot FSM copies the window into guest RAM
+   at 0xC0000 and into the mirror at 0x00FC0000, then releases the CPU.
+3. The BIOS POSTs. With no disk, it ends at `FATAL: No bootable device.`
+   The chipset watchdog then reports the halt (`Z386 STALL ... E=00000C10`).
+
+## Debug log (J13, COM3)
+
+- Banner on every PC reset.
+- Bytes the BIOS writes to I/O port 0x402, and the chipset watchdog's
+  messages.
+- Each new POST code (port 0x80) as `<xx>`.
+- The BIOS console. This Bochs BIOS build sends all its messages, panics
+  included, only through INT 10h. The build patches its teletype helper at
+  F000:0673 to write to port 0x402 instead. The patch touches only the hex
+  file generated in `build/`, and only if the original bytes match. Set
+  `Z486_BIOS_NOPATCH` once there is video.
+
+Typical log:
+
+```
+z486 PC on QMTech XC7K325T
+<00><77>Bochs BIOS - build: 06/02/26  Options: eltorito
+Booting from Hard Disk...
+Boot failed: could not read the boot disk
+FATAL: No bootable device.
+```
+
+## Notes
+
+- Without a keyboard, `keyboard_init` panics (`Keyboard error`).
+  `ps2_kbd_responder` uses the chipset's `z486_ps2_device`. It answers
+  commands the way the Verilator model does (0xFF → FA AA, 0xF2 → FA AB 83,
+  ...). Its `key_data`/`key_we` port takes set-2 scancodes for a later key
+  source.
+- Tied off: video, the HPS management bus and disk images (`img_*`), SD, the
+  PS/2 mouse, MIDI and joystick. `ram_size` = 128 MB, the CPU's limit.
+- Two chipset files clash with others by module name. `soc/ide_hps.v`
+  defines a second `ide` (`backend.qip` uses `ide.v`), so the build skips
+  it. opl3 has its own `reset_sync`, so `cm4_pc_top` writes out its own
+  reset synchronizer.
+- The BIOS images are not in this repository. The build reads them from
+  `Z486_ROM_DIR` or `z486_MiSTer/verilator` (boot0.rom, boot1.rom).
+- Files: `rtl/cm4_pc_top.sv`, `rtl/bios_preload.sv`,
+  `rtl/ps2_kbd_responder.sv`, `rtl/cm4_ddr3_mem.sv` (shared with the CPU
+  DDR3 build), `scripts/build_cm4_pc.tcl`.
