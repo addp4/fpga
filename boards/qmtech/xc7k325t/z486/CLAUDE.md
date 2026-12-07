@@ -1,9 +1,12 @@
 # z486 on QMTech XC7K325T
 
 Port of nand2mario's z486 (486-class CPU core) to QMTech Kintex-7 boards.
-Primary target: the QMTech XC7K325T **CM4 carrier** board (own FPGA + DDR3,
-CM4-style module socket), with no compute module fitted. Later: the standalone
-K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
+Targets: the QMTech XC7K325T **CM4 carrier** board (own FPGA + DDR3,
+CM4-style module socket, no compute module fitted), and from 2026-12-06 the
+**K325T core board on QMTech's RP2040 daughterboard** (SD, VGA, gigabit
+Ethernet all wired to the FPGA), which is the main platform going forward.
+The RTL is shared; builds take a board argument. The A100T can't hold the
+full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 
 ## Layout
 
@@ -51,9 +54,25 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 - DDR3 (both boards): one Micron MT41K128M16, 16-bit, 256 MB. The carrier's
   MIG config (`mega65-core-k325t-cm4/src/vhdl/qmtech-k325t-cm4_mig_ddr3.prj`)
   runs it at 400 MHz (800 MT/s), 4:1 PHY (100 MHz user clock), 200 MHz ref
-  input, 1.5 V setting. Core board pinout differs; it has no MIG config yet.
+  input, 1.5 V setting. The core board's DDR3 uses the same balls (checked
+  against QMTech's core board MIG example), so the same IP serves both.
   Ours: `ip/mig_ddr3.prj` (same pins/timing; AXI4 128-bit, 28-bit address,
   4-bit ID, XADC enabled), generated into build/ by `scripts/mig.tcl`.
+- Core board (schematic `QMTECH-XC7K325T-CORE-BOARD-V2-20211104.pdf`): 50 MHz
+  oscillator on F22; user LEDs D2 = J26, D3 = H26 (checked on hardware,
+  as LiteX has them; pdftotext misplaces the schematic's LED labels). Headers U5 and U4 (2×32):
+  pins 1-2 3V3 on U5 but VCCO_12_13 on U4 (banks 12/13 get their I/O
+  voltage from the board plugged in), 61-62 VIN, the rest of the
+  non-signal pins GND. The RP2040 daughterboard (QMTech DB_FPGA V5) numbers
+  them J2/J3 with signal pin n = core-board pin n-2, as LiteX does
+  (`litex_boards/extensions/qmtech.py`). It carries a microSD socket (no
+  card detect), 5-6-5 VGA, an RTL8211EG GMII PHY, the RP2040 (USB-UART at
+  9600 by default) and Pmods A/B.
+- Core board debug UART: the same FT232RL on U5 pin 5 (A8, FPGA TX) -> adapter RX,
+  pin 6 (A9, FPGA RX) <- adapter TX, pin 3 GND. Same 3.7 V idle problem as
+  on J13: Schottky in series on the adapter's TX (cathode toward the
+  adapter) and a pull-up from A9 to 3V3 (U5 pin 1). On the daughterboard
+  these balls are Pmod B pins 1 and 7.
 - The z486 CPU can use at most 128 MB: its L1 caches tag only 27 physical
   address bits (`PHYS_ADDR_BITS` in `l1_cache.sv` and `l1_icache.sv`), so
   higher addresses alias in the cache. The CPU builds decode RAM only below
@@ -98,9 +117,11 @@ K325T core board, then the A200T. Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_uart_test.tcl` | Bitstream: J13 UART banner once a second + echo, no CPU | none |
 | `scripts/build_cm4_cpu_uart.tcl` | Bitstream: z486 + 64 KB RAM/ROM + COM1, runs `firmware/hello.asm` | `[mhz] [x87] [nasm -D...]` |
 | `scripts/build_cm4_cpu_ddr3.tcl` | Bitstream: z486 with RAM in DDR3 (XL bridge, L2 off, AXI clock converter, MIG), runs `firmware/ddr3.asm`; `Z486_ILA=1` adds a bus ILA | `[mhz] [x87] [nasm -D...]` |
-| `scripts/build_cm4_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on J13, SD card on J12 as the IDE hard disk. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output | `[mhz] [x87]` |
+| `scripts/build_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`, top `rtl/pc_top.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on a UART, SD card as the IDE hard disk. `cm4`: log on J13, SD Pmod on J12. `core`: core board + RP2040 daughterboard, log on U5 pins 5/6, SD socket and VGA on the daughterboard. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output (set it once a screen is attached) | `[mhz] [x87] [cm4\|core]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
+| `scripts/capture_uart.ps1` | Capture the debug UART to a file; start it before loading a bitstream | `-Seconds N [-Port COM3] [-Out file]` |
 | `sim/run_tb_ata.sh` | xsim: `ata_sd_host` against z486_MiSTer's `ide.v` (probe, IDENTIFY, read, write) | none |
+| `sim/run_tb_kbd.sh` | xsim: `uart_keyboard` (ASCII to PS/2 set 2: shift, Ctrl, arrows, ESC) | none |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
@@ -164,6 +185,31 @@ keeping into `reports/`.
   waiting for a PmodMicroSD for J12 (J9 is not wired to the FPGA).
   `build/freedos.img` (from z486_MiSTer/verilator/freedos.zip) is the first
   disk to try.
+- 2026-12-06, platform study (`docs/platforms.md`): x87 adds 12.4K LUTs,
+  5.5 BRAM36, 19 DSPs. Full PC + x87 (`build_pc.tcl 75 1 cm4`): 53.9K LUTs
+  (26.5%), WNS -0.716 at 75 MHz (~71 MHz), all failing paths inside the
+  CPU's address unit. The A100T would be ~83% LUTs with x87: not a target.
+- 2026-12-06, `build_pc.tcl 75 0 core` (core board + RP2040 daughterboard,
+  VGA added): WNS +0.125, WHS +0.052, 40.3K LUTs. Loaded over JTAG onto the
+  bare core board (DONE=1, 31.5 °C). The refactored `build_pc.tcl 75 0 cm4`
+  still meets timing (WNS +0.351, WHS +0.007).
+- 2026-12-06, core board on the RP2040 daughterboard, `build_pc.tcl 75 0
+  core` with `[wait ...]` boot messages (WNS +0.134, WHS +0.051): **boots
+  from SD.** Log: banner, `[SD 0000fff0]`, POST, `{ec}IDE0 master: HDD 31MB
+  z486 SD card`, `Booting from Hard Disk...`, then quiet (FreeDOS writes
+  through INT 10h to VGA), with no watchdog stall or SD error. The SD
+  socket works at 12.5 MHz with no slow init. VGA works on a Dell LCD:
+  FreeDOS runs FDCONFIG.SYS/FDAUTO.BAT to its prompt in 80x25 colour text
+  (colours right, so LiteX's bit order holds). With both syncs negative
+  the monitor took text mode for 640x480 (bottom rows and first column cut
+  off); with VSYNC positive for 400-line frames (`pc_top`, by line count)
+  all 25 rows fit on factory settings.
+- 2026-12-06, keys over the UART (`rtl/uart_keyboard.sv`, ASCII to PS/2
+  set 2; `sim/run_tb_kbd.sh` passes), `build_pc.tcl 75 0 core` WNS +0.243,
+  WHS +0.051: typing `ver` on COM3 gives FreeCOM's version line on screen.
+  Debugging notes: the first LED pins (G24/F24) were wrong (now J26/H26),
+  and an early PowerShell capture loop dropped all data (fixed:
+  `scripts/capture_uart.ps1`).
 
 ## Rules
 
@@ -191,5 +237,7 @@ keeping into `reports/`.
    clock converter~~ (done, 128 MB) → ~~PC chipset (z486-pc `system.sv`),
    BIOS POST~~ (done) → disk source (BIOS boots) → 16550 COM1 on IRQ4 (Linux
    console) → L2 in front of DDR3 (BRAM-sized; no URAM on K325T).
-6. Video (VGA or Sipeed DVI Pmod on J11) → real keyboard (or keys from COM3
-   through `ps2_kbd_responder`'s key port) → sound.
+6. Core board: ~~BIOS log over the FT232RL, daughterboard, SD boot~~ (done) → ~~VGA~~ (done; `Z486_BIOS_NOPATCH` puts the BIOS text on screen too).
+7. ~~Keys from the UART~~ (done) → real keyboard (PmodPS2 on the
+   daughterboard) → sound (PmodI2S2) → Ethernet
+   (NE2000-style card on the RTL8211EG) → PMU counters (`docs/platforms.md`).

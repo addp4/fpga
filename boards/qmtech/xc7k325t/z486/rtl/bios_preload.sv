@@ -9,7 +9,7 @@
 //
 // Hex files hold one 64-bit little-endian word per line (8 ROM bytes). The
 // ROM images themselves are not in this repository; the build makes the hex
-// files from local copies (see scripts/build_cm4_pc.tcl).
+// files from local copies (see scripts/build_pc.tcl).
 //
 // Writes go through z486_ddr_axi_bridge's aux port, whose addresses are
 // {byte address, 3'b0} plus a 0x30000000 prefix. aux_busy is sampled in a

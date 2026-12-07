@@ -1,12 +1,17 @@
-# Bitstream for the CM4 carrier: the z486-pc chipset (z486_MiSTer src/system.sv)
-# with its RAM in DDR3 through z486_XL's bridge, BIOS staged into DDR3 at
-# configuration (rtl/bios_preload.sv), and the BIOS debug port (0x402) on COM1
-# (J13). No video, disk, keyboard or sound pins yet.
+# Bitstream for the z486-pc chipset (z486_MiSTer src/system.sv) on a QMTech
+# XC7K325T board, with its RAM in DDR3 through z486_XL's bridge, the BIOS staged
+# into DDR3 at configuration (rtl/bios_preload.sv), the BIOS debug log on a
+# UART, and an SD card as the IDE hard disk.
+#   cm4   CM4 carrier: log on J13, SD card Pmod on J12, no video
+#   core  core board + RP2040 daughterboard: log on core-board U5 pins 5/6
+#         (FT232RL; daughterboard Pmod B), SD socket and VGA on the
+#         daughterboard
 #
 # Usage (from the project folder):
-#   vivado -mode batch -source scripts/build_cm4_pc.tcl -tclargs [mhz] [x87]
-#     mhz  50, 75, 80 or 100 (default 75)
-#     x87  0 or 1 (default 0)
+#   vivado -mode batch -source scripts/build_pc.tcl -tclargs [mhz] [x87] [board]
+#     mhz    50, 75, 80 or 100 (default 75)
+#     x87    0 or 1 (default 0)
+#     board  cm4 or core (default cm4)
 #
 # BIOS images are not in this repository. They are read from Z486_ROM_DIR, or
 # from z486_MiSTer/verilator (boot0.rom = 64 KB PC BIOS, boot1.rom = 32 KB VGA
@@ -18,6 +23,8 @@ source [file join $proj_dir scripts axi_cc.tcl]
 
 set cpu_mhz    [expr {[llength $argv] > 0 ? [lindex $argv 0] : 75}]
 set enable_x87 [expr {[llength $argv] > 1 && [lindex $argv 1] eq "1"}]
+set board      [expr {[llength $argv] > 2 ? [lindex $argv 2] : "cm4"}]
+if {$board ni {cm4 core}} { error "board must be cm4 or core" }
 
 array set divide {50 12.0 75 8.0 80 7.5 100 6.0}
 if {![info exists divide($cpu_mhz)]} {
@@ -55,7 +62,7 @@ if {![file exists $bridge_src]} {
     error "z486_ddr_axi_bridge.sv not found under $xl_dir (set Z486_XL_DIR)"
 }
 
-set label "cm4-pc[expr {$enable_x87 ? {-x87} : {}}]-${cpu_mhz}mhz"
+set label "${board}-pc[expr {$enable_x87 ? {-x87} : {}}]-${cpu_mhz}mhz"
 set build_dir [file join $proj_dir build $label]
 file mkdir $build_dir
 copy_z486_images $cpu_dir $build_dir
@@ -162,17 +169,27 @@ read_verilog -sv [list \
     [file join $proj_dir rtl cm4_ddr3_mem.sv] \
     [file join $proj_dir rtl bios_preload.sv] \
     [file join $proj_dir rtl ps2_kbd_responder.sv] \
+    [file join $proj_dir rtl uart_keyboard.sv] \
     [file join $proj_dir rtl sd_block_dev.sv] \
     [file join $proj_dir rtl ata_sd_host.sv] \
-    [file join $proj_dir rtl cm4_pc_top.sv]]
-read_xdc [file join $proj_dir constraints cm4_carrier.xdc]
-read_xdc [file join $proj_dir constraints cm4_uart_j13.xdc]
-read_xdc [file join $proj_dir constraints cm4_sd_j12.xdc]
+    [file join $proj_dir rtl pc_top.sv]]
+set defines [list Z486_XILINX=1]
+if {$board eq "cm4"} {
+    read_xdc [file join $proj_dir constraints cm4_carrier.xdc]
+    read_xdc [file join $proj_dir constraints cm4_uart_j13.xdc]
+    read_xdc [file join $proj_dir constraints cm4_sd_j12.xdc]
+} else {
+    lappend defines Z486_CORE_DB=1
+    read_xdc [file join $proj_dir constraints core_board.xdc]
+    read_xdc [file join $proj_dir constraints core_uart_u5.xdc]
+    read_xdc [file join $proj_dir constraints db_sd.xdc]
+    read_xdc [file join $proj_dir constraints db_vga.xdc]
+}
 
 cd $build_dir
-synth_design -top cm4_pc_top -part $part \
+synth_design -top pc_top -part $part \
     -include_dirs [list $pc_src $cpu_dir [file join $cpu_dir x87]] \
-    -verilog_define [list Z486_XILINX=1] \
+    -verilog_define $defines \
     -generic "SYS_FREQ=[expr {$cpu_mhz * 1000000}]" \
     -generic "CLKOUT_DIVIDE=$divide($cpu_mhz)" \
     -generic "ENABLE_X87=$enable_x87"
@@ -193,7 +210,7 @@ report_cdc -file [file join $build_dir cdc.rpt]
 report_drc -file [file join $build_dir drc.rpt]
 log_run $proj_dir $build_dir $label
 
-set bit [file join $build_dir cm4_pc.bit]
+set bit [file join $build_dir pc.bit]
 file delete -force $bit
 set wns [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set whs [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]

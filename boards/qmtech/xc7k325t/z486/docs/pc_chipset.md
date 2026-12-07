@@ -1,8 +1,10 @@
-# z486 PC chipset on the CM4 carrier
+# z486 PC chipset on the QMTech XC7K325T boards
 
-The z486-pc chipset (`system.sv` from z486_MiSTer `src/`) runs on the
-carrier with its RAM in DDR3. There is no video, disk or sound yet. The
-BIOS POSTs and stops at "No bootable device".
+The z486-pc chipset (`system.sv` from z486_MiSTer `src/`) runs with its RAM
+in DDR3, on the CM4 carrier and on the core board with the RP2040
+daughterboard (`build_pc.tcl ... cm4|core`). On the core board it boots
+FreeDOS from the SD card, shows VGA on a monitor and takes keys typed on
+the debug UART. No sound yet. The diagram shows the CM4 carrier build.
 
 ```mermaid
 flowchart TB
@@ -93,16 +95,28 @@ to the CM4 socket, not the FPGA.
 - Without a keyboard, `keyboard_init` panics (`Keyboard error`).
   `ps2_kbd_responder` uses the chipset's `z486_ps2_device`. It answers
   commands the way the Verilator model does (0xFF → FA AA, 0xF2 → FA AB 83,
-  ...). Its `key_data`/`key_we` port takes set-2 scancodes for a later key
-  source.
-- Tied off: video, the HPS management bus and disk images (`img_*`), SD, the
-  PS/2 mouse, MIDI and joystick. `ram_size` = 128 MB, the CPU's limit.
+  ...). Its `key_data`/`key_we` port takes set-2 scancodes.
+- Keyboard from a terminal: `uart_keyboard` turns bytes received on the
+  debug UART into key presses. Printable ASCII maps to the US-layout key
+  (with Shift); CR is Enter (LF ignored), BS/DEL Backspace, TAB Tab,
+  Ctrl-A..Z Ctrl+letter, ESC [ A-D the arrows, a lone ESC Escape. It pushes
+  one whole key at a time while the PS/2 device is idle (`key_ready`). Open
+  COM3 at 115200 8N1 in a terminal (PuTTY, Tera Term) to type and read the
+  log at once.
+- Video (core board + daughterboard): `system.sv`'s VGA on clk_sys, its
+  pixel enable averaging the mode's dot clock, into the 5-6-5 resistor DAC.
+  HSYNC is negative; VSYNC is positive for 400-line frames (text mode, 13h)
+  and negative for 480-line ones, chosen by counting lines per frame, so
+  monitors recognise 720x400. Build with `Z486_BIOS_NOPATCH` to put the
+  BIOS's own messages on screen instead of the log.
+- Tied off: the HPS management bus and disk images (`img_*`), the PS/2
+  mouse, MIDI, joystick and sound. `ram_size` = 128 MB, the CPU's limit.
 - Two chipset files clash with others by module name. `soc/ide_hps.v`
   defines a second `ide` (`backend.qip` uses `ide.v`), so the build skips
-  it. opl3 has its own `reset_sync`, so `cm4_pc_top` writes out its own
+  it. opl3 has its own `reset_sync`, so `pc_top` writes out its own
   reset synchronizer.
 - The BIOS images are not in this repository. The build reads them from
   `Z486_ROM_DIR` or `z486_MiSTer/verilator` (boot0.rom, boot1.rom).
-- Files: `rtl/cm4_pc_top.sv`, `rtl/bios_preload.sv`,
+- Files: `rtl/pc_top.sv`, `rtl/bios_preload.sv`, `rtl/uart_keyboard.sv`,
   `rtl/ps2_kbd_responder.sv`, `rtl/cm4_ddr3_mem.sv` (shared with the CPU
-  DDR3 build), `scripts/build_cm4_pc.tcl`.
+  DDR3 build), `scripts/build_pc.tcl`.

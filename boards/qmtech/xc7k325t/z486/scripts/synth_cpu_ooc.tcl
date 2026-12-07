@@ -25,6 +25,7 @@ if {$stage ni {synth impl}} {
 
 set suffix [expr {$enable_x87 ? "-x87" : ""}]
 set label "cpu-ooc${suffix}-${cpu_mhz}mhz-${stage}"
+if {[info exists ::env(Z486_PART)]} { append label "-$part" }
 set build_dir [file join $proj_dir build $label]
 file mkdir $build_dir
 copy_z486_images $cpu_dir $build_dir

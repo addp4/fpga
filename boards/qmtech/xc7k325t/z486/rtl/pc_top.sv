@@ -1,5 +1,8 @@
-// z486 PC (z486-pc system.sv from z486_MiSTer) on the QMTech XC7K325T CM4
-// carrier, first bring-up: BIOS POST with no video, disk or keyboard yet.
+// z486 PC (z486-pc system.sv from z486_MiSTer) on a QMTech XC7K325T board.
+//   default        CM4 carrier: log on J13, SD card Pmod on J12, no video
+//   Z486_CORE_DB   core board + RP2040 daughterboard: log on core-board U5
+//                  pins 5/6, SD socket (no card detect) and 5-6-5 VGA on the
+//                  daughterboard, two LEDs
 //
 //   system.sv ext_mem0 (CPU) / ext_mem1 (DMA) / ddram (ROM staging, VGA fb)
 //   -> cm4_ddr3_mem (z486_ddr_axi_bridge, AXI clock converter, MIG) -> DDR3
@@ -27,21 +30,36 @@
 //   D2 (led[0])  on once the BIOS image is staged and copied (bios_loaded)
 //   D3 (led[1])  toggles on every POST code write (port 0x80)
 
-module cm4_pc_top #(
+`ifdef Z486_CORE_DB
+`define Z486_LEDS 2
+`else
+`define Z486_LEDS 3
+`endif
+
+module pc_top #(
     parameter int   SYS_FREQ      = 75_000_000,
     parameter real  CLKOUT_DIVIDE = 8.0,
     parameter       ENABLE_X87    = 1'b0
 ) (
     input  logic        clk_in,     // 50 MHz, F22
-    output logic [2:0]  led,
+    output logic [`Z486_LEDS-1:0] led,
     output logic        uart_tx,
     input  logic        uart_rx,
 
-    // J12: SD card Pmod (Digilent order), native 4-bit bus
+    // SD card, native 4-bit bus (CM4: J12 Pmod; core: daughterboard socket)
     output logic        sd_clk,
     inout  wire         sd_cmd,
     inout  wire  [3:0]  sd_dat,
+`ifdef Z486_CORE_DB
+    // daughterboard VGA: resistor DAC; sync polarity follows the mode
+    output logic [4:0]  vga_r,
+    output logic [5:0]  vga_g,
+    output logic [4:0]  vga_b,
+    output logic        vga_hs,
+    output logic        vga_vs,
+`else
     input  logic        sd_cd_n,
+`endif
 
     inout  wire  [15:0] ddr3_dq,
     inout  wire  [1:0]  ddr3_dqs_n,
@@ -169,8 +187,12 @@ logic        ev_cmd, ev_sd_error;
 logic [7:0]  ev_cmd_code;
 logic        card_present_n;
 
+`ifdef Z486_CORE_DB
+assign card_present_n = 1'b0;          // the socket's card detect only has a pull-up
+`else
 xpm_cdc_single #(.DEST_SYNC_FF(3), .SRC_INPUT_REG(0)) cd_sync (
     .src_clk(1'b0), .src_in(sd_cd_n), .dest_clk(clk_sys), .dest_out(card_present_n));
+`endif
 
 sd_block_dev sd_dev (
     .clk(clk_sys), .clk_sd(clk_audio), .sd_reset_n(locked),
@@ -195,13 +217,28 @@ ata_sd_host ata (
 
 // ---------------------------------------------------------------- PC
 logic [7:0] dbg_uart_byte, post_code;
+logic       video_ce, video_blank_n, video_hsync, video_vsync;
+logic [7:0] video_r, video_g, video_b;
 logic       dbg_uart_we, post_write, bios_loaded;
 logic       kbclk_to_pc, kbdat_to_pc, kbclk_from_pc, kbdat_from_pc;
+
+// Keyboard: characters typed into a terminal on the debug UART become PS/2
+// key presses (uart_keyboard), sent by the PS/2 keyboard model.
+logic [7:0] rx_byte, key_data;
+logic       rx_byte_valid, key_we, key_ready;
+
+uart_rx #(.CLKS_PER_BIT((SYS_FREQ + 57_600) / 115_200)) key_rx (
+    .clk(clk_sys), .rst(1'b0), .rx(uart_rx), .data(rx_byte), .valid(rx_byte_valid));
+
+uart_keyboard #(.ESC_WAIT(SYS_FREQ / 50)) key_map (
+    .clk(clk_sys), .reset(pc_reset),
+    .rx_data(rx_byte), .rx_valid(rx_byte_valid),
+    .key_ready, .key_data, .key_we);
 
 ps2_kbd_responder #(.SYS_FREQ(SYS_FREQ)) keyboard (
     .clk(clk_sys), .reset(pc_reset),
     .kbclk_to_pc, .kbdat_to_pc, .kbclk_from_pc, .kbdat_from_pc,
-    .key_data(8'd0), .key_we(1'b0));
+    .key_data, .key_we, .key_ready);
 
 system #(
     .SYS_FREQ        (SYS_FREQ),
@@ -324,8 +361,9 @@ system #(
     .x87_off            (1'b0),
     .syscfg             (),
 
-    .video_ce           (), .video_blank_n(), .video_hsync(), .video_vsync(),
-    .video_r            (), .video_g(), .video_b(),
+    .video_ce           (video_ce), .video_blank_n(video_blank_n),
+    .video_hsync        (video_hsync), .video_vsync(video_vsync),
+    .video_r            (video_r), .video_g(video_g), .video_b(video_b),
     .video_f60          (1'b0),
     .video_border       (1'b0),
     .video_scanline_req (1'b0),
@@ -435,6 +473,14 @@ wire [7:0]  enqueue_byte  = banner_active ? banner_char :
 wire        post_step = post_active && !banner_active && !dbg_uart_we;
 wire        msg_step  = msg_active && !post_active && !banner_active && !dbg_uart_we;
 
+logic [27:0] wait_count;
+logic        wait_tick;
+always_ff @(posedge clk_sys) begin
+    wait_tick  <= wait_count == 28'(SYS_FREQ - 1);
+    wait_count <= wait_count == 28'(SYS_FREQ - 1) ? '0 : wait_count + 1'b1;
+end
+initial begin wait_count = '0; wait_tick = 1'b0; end
+
 always_ff @(posedge clk_sys) begin
     if (msg_step) begin
         msg     <= msg << 8;
@@ -457,6 +503,11 @@ always_ff @(posedge clk_sys) begin
         end else if (ev_sd_error) begin
             msg     <= {"{!}", 104'd0};
             msg_len <= 5'd3;
+        end else if (wait_tick && pc_reset) begin
+            // Once a second while the PC is held in reset: what it waits for.
+            msg     <= {"[wait ", !bridge_reset_n ? "ddr" : !preload_done ? "rom" : " sd",
+                        "]", 8'h0d, 8'h0a, 32'd0};
+            msg_len <= 5'd12;
         end
     end
 end
@@ -528,9 +579,49 @@ xpm_cdc_single #(.DEST_SYNC_FF(2), .SRC_INPUT_REG(0)) calib_to_200 (
     .src_clk(1'b0), .src_in(init_calib_complete),
     .dest_clk(clk200), .dest_out(calib_200));
 
+`ifdef Z486_CORE_DB
+// Core board D2/D3. Polarity is not confirmed from the schematic; the
+// heartbeat blinks either way.
+wire [1:0] logical = {calib_200 ? heartbeat[25] : blink[24], bios_loaded};
+`else
 wire [2:0] logical = {calib_200 ? heartbeat[25] : blink[24],
                       post_toggle,
                       bios_loaded};
+`endif
 assign led = ~logical;      // active-low
+
+`ifdef Z486_CORE_DB
+// ---------------------------------------------------------------- VGA
+// system.sv's VGA runs on clk_sys; video_ce averages the mode's dot clock
+// (25.175 or 28.322 MHz) from SYS_FREQ, so a pixel lasts 2 or 3 clocks at
+// 75 MHz. Registered once per pixel into the resistor DAC (top bits of 8);
+// blanking drives black.
+//
+// The syncs are active-high pulses inside system.sv. Monitors tell VGA modes
+// apart by sync polarity, so they follow what the VGA BIOS sets in the misc
+// output register: 400-line modes (449 lines per frame, text mode 3 and
+// 13h) negative HSYNC + positive VSYNC; 480-line modes (525 lines) both
+// negative. The line count of the previous frame picks the polarity.
+logic        hs_q, vs_q, short_frame;
+logic [10:0] line_count;
+always_ff @(posedge clk_sys) begin
+    if (video_ce) begin
+        hs_q <= video_hsync;
+        vs_q <= video_vsync;
+        if (video_vsync && !vs_q) begin
+            short_frame <= line_count < 11'd500;
+            line_count  <= '0;
+        end else if (video_hsync && !hs_q && line_count != '1) begin
+            line_count <= line_count + 1'b1;
+        end
+        vga_r    <= video_blank_n ? video_r[7:3] : 5'd0;
+        vga_g    <= video_blank_n ? video_g[7:2] : 6'd0;
+        vga_b    <= video_blank_n ? video_b[7:3] : 5'd0;
+        vga_hs <= !video_hsync;
+        vga_vs <= short_frame ? video_vsync : !video_vsync;
+    end
+end
+initial begin hs_q = 1'b0; vs_q = 1'b0; short_frame = 1'b1; line_count = '0; end
+`endif
 
 endmodule

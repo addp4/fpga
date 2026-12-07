@@ -5,7 +5,9 @@
 // z486_ps2_device from the chipset (src/common/ps2_device.v), wired to
 // system.sv's ps2_kb* ports the way z486_mister_sim.sv wires it.
 //
-// key_data/key_we push scancode bytes (set 2) for a later keyboard source.
+// key_data/key_we push scancode bytes (set 2) from a key source; key_ready is
+// high while the device has nothing queued (its FIFO is 32 bytes and a host
+// command clears it), so a source can push a whole key at once.
 
 module ps2_kbd_responder #(
     parameter int SYS_FREQ = 75_000_000
@@ -20,7 +22,8 @@ module ps2_kbd_responder #(
     input  logic       kbdat_from_pc,   // system ps2_kbdat_out
 
     input  logic [7:0] key_data,
-    input  logic       key_we
+    input  logic       key_we,
+    output logic       key_ready
 );
 
 // PS/2 bit clock: ~12.5 kHz, as in the simulation top.
@@ -41,6 +44,7 @@ logic [8:0] host_data;       // [8] valid
 logic       host_rd;
 logic [7:0] dev_wdata;
 logic       dev_we;
+logic       tx_empty;
 
 z486_ps2_device kbd (
     .clk_sys     (clk),
@@ -50,7 +54,7 @@ z486_ps2_device kbd (
     .ps2_clk     (ps2_clk),
     .ps2_clk_out (kbclk_to_pc),
     .ps2_dat_out (kbdat_to_pc),
-    .tx_empty    (),
+    .tx_empty    (tx_empty),
     .ps2_clk_in  (kbclk_from_pc),
     .ps2_dat_in  (kbdat_from_pc),
     .rdata       (host_data),
@@ -64,6 +68,8 @@ logic [1:0]  reply_len;
 logic        pending_arg;
 logic [7:0]  pending_cmd;
 logic [1:0]  scan_set;
+
+assign key_ready = tx_empty && reply_len == 0 && !dev_we && !pending_arg;
 
 always_ff @(posedge clk) begin
     host_rd <= 1'b0;

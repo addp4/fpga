@@ -14,3 +14,11 @@
 2026-12-06 02:45  cm4-pc-75mhz                 vivado=2026.2 commit=c7b2969-dirty WNS=0.028 WHS=0.053 dir=cm4-pc-75mhz
 2026-12-06 03:07  cm4-pc-75mhz                 vivado=2026.2 commit=c7b2969-dirty WNS=0.028 WHS=0.053 dir=cm4-pc-75mhz
 2026-12-06 06:31  cm4-pc-75mhz                 vivado=2026.2 commit=f12d798-dirty WNS=0.246 WHS=0.055 dir=cm4-pc-75mhz
+2026-12-06 07:40  cpu-ooc-x87-75mhz-synth      vivado=2026.2 commit=e650acb-dirty WNS=0.586 WHS=-0.245 dir=cpu-ooc-x87-75mhz-synth
+2026-12-06 07:59  cpu-ooc-75mhz-impl-xc7a100tfgg676-2-routed vivado=2026.2 commit=e650acb-dirty WNS=-0.895 WHS=-0.367 dir=cpu-ooc-75mhz-impl-xc7a100tfgg676-2
+2026-12-06 08:43  cm4-pc-x87-75mhz             vivado=2026.2 commit=e650acb-dirty WNS=-0.716 WHS=0.051 dir=cm4-pc-x87-75mhz
+2026-12-06 19:55  cm4-pc-75mhz                 vivado=2026.2 commit=e650acb-dirty WNS=0.351 WHS=0.007 dir=cm4-pc-75mhz
+2026-12-06 19:57  core-pc-75mhz                vivado=2026.2 commit=e650acb-dirty WNS=0.125 WHS=0.052 dir=core-pc-75mhz
+2026-12-06 20:22  core-uart-test               vivado=2026.2 commit=e650acb-dirty WNS=15.773 WHS=0.114 dir=core-uart-test
+2026-12-06 20:48  core-pc-75mhz                vivado=2026.2 commit=e650acb-dirty WNS=0.134 WHS=0.051 dir=core-pc-75mhz
+2026-12-06 21:54  core-pc-75mhz                vivado=2026.2 commit=e650acb-dirty WNS=0.243 WHS=0.051 dir=core-pc-75mhz

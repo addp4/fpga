@@ -7,9 +7,15 @@
 //   D2 (led[0])  changes state on every byte received
 //   D3 (led[1])  changes state on every banner line sent
 
+`ifdef Z486_CORE_DB
+`define Z486_LEDS 2
+`else
+`define Z486_LEDS 3
+`endif
+
 module cm4_uart_test_top (
     input  logic       clk_in,        // 50 MHz, F22
-    output logic [2:0] led,
+    output logic [`Z486_LEDS-1:0] led,   // core board: D3 = heartbeat, D2 = rx
     output logic       uart_tx,
     input  logic       uart_rx
 );
@@ -117,6 +123,10 @@ always_ff @(posedge clk_in) begin
 end
 initial begin rx_toggle = 1'b0; line_toggle = 1'b0; beat = '0; end
 
+`ifdef Z486_CORE_DB
+assign led = ~{beat[24], rx_toggle};                // active-low
+`else
 assign led = ~{beat[24], line_toggle, rx_toggle};   // active-low
+`endif
 
 endmodule

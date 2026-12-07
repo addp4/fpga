@@ -27,6 +27,8 @@ if {![file exists [file join $cpu_dir z486.sv]]} {
 
 # QMTech XC7K325T boards: core board and CM4 carrier both use -1 speed grade.
 set part xc7k325tffg676-1
+# Z486_PART overrides it for fit and timing studies on other parts (OOC only).
+if {[info exists ::env(Z486_PART)]} { set part $::env(Z486_PART) }
 
 # Windows Vivado defaults to 2 threads; synth_design uses at most 4 of these.
 set_param general.maxThreads 8
