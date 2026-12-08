@@ -83,3 +83,67 @@ A 486 has no RDTSC and no MSRs, so the counters sit outside the ISA: a small blo
 - Events: cycles, retired instructions, I-cache and D-cache accesses and misses, TLB misses and page walks, prefetch-queue-empty stalls, bus/DDR cycles and wait states, x87 ops, interrupts.
 - The event wires come out of the CPU, so they go on a branch of the z486 submodule (the submodule is never changed in place).
 - Bare-metal programs read the counters through IN/OUT. They boot as raw images in place of the BIOS, as the LED-blink firmware did, or as DOS .COM programs once FreeDOS boots from SD. Candidates: memory latency and bandwidth sweeps, branchy and straight-line loops, Dhrystone and CoreMark, and Whetstone/Linpack for x87.
+
+## I/O plan: save Pmod pins, use the RP2040 as the I/O hub
+
+Planned 2026-12-06, nothing built yet. Free Pmod pins are scarce, so treat them as a GPIO pool and spend whole modules only where nothing better exists.
+
+### UARTs need two pins each
+
+- A 16550 is RTL inside the FPGA (registers at 3F8h, IRQ4, FIFOs). Only TX and RX leave the chip, so a 16550 COM1 costs two pins, the same as today's debug UART.
+- Those two pins can be the RP2040 link instead of a Pmod. RP2040 UART0 is on GPIO28/29 = daughterboard J2:16/J2:15, and its stock firmware is already a USB-UART (9600 baud). Faster firmware turns it into COM1 on the mini-USB with no Pmod pins.
+- One fast link (UART at a few Mbaud, or a 4-8 bit parallel bus over the 22-pin link), carrying framed packets with a channel byte: COM1, debug log, keys, disk sectors. The RP2040 splits channels into separate USB serial ports (TinyUSB can put several on one cable). FPGA side: a small packet mux in front of the 16550 and the other blocks.
+
+### USB input devices through the RP2040 (MiSTer-style)
+
+- The RP2040's single USB controller is either a device (serial ports to a PC) or a host (keyboards plug into it), chosen by firmware, not both at once.
+- For input devices it runs as host: mini-B OTG adapter (mini-B male to USB-A female) → **powered** USB hub → keyboard, mouse, gamepad. The daughterboard has no 5 V rail and the mini-USB powers nothing, so the hub's own supply must power the devices. Full speed (12 Mbit/s) is plenty for HID; TinyUSB host handles hubs.
+- The RP2040 decodes the devices and sends events over the link. The FPGA feeds them into native PC hardware the chipset already has, so DOS and Linux use their standard drivers:
+
+| USB device | PC side | In `system.sv` |
+|---|---|---|
+| Keyboard | PS/2 keyboard on the 8042 | yes (same path as `uart_keyboard`) |
+| Mouse | PS/2 mouse on the 8042 aux port, IRQ12 | yes, tied off today |
+| Gamepad | game port at 201h (4 buttons, 2-4 axes; RP2040 maps a modern pad down) | yes, tied off today |
+
+- Generic HID gamepads (most cheap pads, PS4, Switch Pro) are easy; Xbox pads use XInput and need extra library work.
+- In host mode the mini-USB can't also be the USB serial port. Options: (1) keep the FT232 for the debug log and COM1 (2 Pmod pins; the bring-up lifeline), (2) a second USB port in software (PIO-USB) on two RP2040 GPIOs plus a socket and 5 V, taking two pins from the link, (3) console over Ethernet (telnet) once it exists. Start with (1).
+- Bonus: the RP2040 can also load BIOS and disk images and run a menu, which frees the 24 BRAM36 of the BIOS staging ROM.
+
+### Where Pmod pins still go
+
+- Audio: I2S (3-4 pins, e.g. PmodI2S2); relaying audio through the RP2040 isn't worth the latency.
+- Optional DVI: needs a whole Pmod (differential pairs).
+- The rest: a GPIO pool (LEDs, logic-analyser taps, the fallback FT232 UART).
+
+### First steps
+
+1. Order a mini-B OTG adapter and a powered USB hub.
+2. RP2040 firmware: TinyUSB host + packet link to the FPGA, keyboard first (reflash over USB with SW1).
+3. FPGA: link receiver feeding the existing keyboard path; then the mouse port, the game port, and a 16550 on its link channel.
+
+This supersedes "real keyboard (PmodPS2)" in the CLAUDE.md bring-up plan.
+
+## Future systems without the daughterboard (user, 2026-12-07)
+
+The current design stays on the RP2040 daughterboard: headers are soldered on the core board for it. Later systems can drop it and build a PC from small modules on hand. The main gain is GPIO: the daughterboard takes almost all of the core board's header I/O and leaves 32 pins, whereas modules take only what they use.
+
+The core board's headers carry 108 FPGA I/O (schematic `QMTECH-XC7K325T-CORE-BOARD-V2-20211104.pdf`; the user manual's figure 2-9 omits the GND rows, so its numbers are 2 low). Each header, 2×32: pins 1-2 power, 3-4 GND, 5-58 I/O (54), 59-60 GND, 61-62 VIN, 63-64 GND.
+
+| Header | Banks (I/O count) | I/O voltage |
+|---|---|---|
+| U5 | 16 (22), 15 (16), 14 (16) | 3.3 V from the core board (pins 1-2 are its 3V3) |
+| U4 | 12 (44), 13 (10) | VCCO_12_13 on pins 1-2, supplied by the carrier: 3.3 V, or 2.5 V for LVDS_25 |
+
+All are HR banks, so TMDS_33 (DVI) works on any bank at 3.3 V. The module set below uses about 25 pins and leaves about 80 free.
+
+| Function | Module on hand | FPGA pins | Notes |
+|---|---|---:|---|
+| Audio | PCM5102A I2S DAC (3 boards) | 3 | BCK, LRCK, DIN; tie SCK low (internal PLL). Check the back's solder pads: XSMT high (unmute), FMT low (I2S). Prefers 5 V on VIN. Output only. |
+| Video | HDMI breakout (if passive) | 8 | DVI as TMDS_33 from OSERDESE2, 4 true differential pairs; bank VCCO must be 3.3 V. Supply 5 V on HDMI pin 18; keep wires short and paired. |
+| Disk | HW-125 microSD | 4 | SPI only (its 74LVC125 passes CS/SCK/MOSI/MISO), 5 V supply. Needs an SPI-mode SD driver (ours is 4-bit native); a 4-bit microSD breakout would reuse `sd_block_dev`. |
+| Ethernet | W5500 | ~6 | SCK, MOSI, MISO, CS, INT, RST. MACRAW mode on socket 0 passes raw frames, so an NE2000 front end can sit on it. |
+| Debug UART | FT232RL | 2 | As now (Schottky + pull-up on the adapter's TX). |
+| Keyboard/mouse | RP2040 board as USB host, or PS/2 | 2-4 | See the I/O plan above. |
+
+Caveat for a home-made carrier: banks 12 and 13 take their I/O voltage from the board plugged into U4 (pins 1-2 are VCCO_12_13), so the carrier must supply it.

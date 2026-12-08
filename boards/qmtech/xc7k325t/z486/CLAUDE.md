@@ -123,6 +123,11 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 | `sim/run_tb_ata.sh` | xsim: `ata_sd_host` against z486_MiSTer's `ide.v` (probe, IDENTIFY, read, write) | none |
 | `sim/run_tb_kbd.sh` | xsim: `uart_keyboard` (ASCII to PS/2 set 2: shift, Ctrl, arrows, ESC) | none |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
+| `sim/cosim/run_cosim.sh` | **CPU regression**: z486 vs 86Box in lockstep (WSL2). Syncs CPU RTL from `D:\git\z486_MiSTer\src\z486`, rebuilds, runs tiers; exit 0 = all passed; results to `reports/cosim_runs.log`. Run `quick` after every CPU change. See `sim/cosim/README.md` | `quick` (~4 min) \| `full` \| `smoke pmode prompt dos boot baseline`, `--no-sync`, `--keep-going` |
+| `sim/cosim/setup_wsl.sh` | One-time cosim setup (re-runnable): Verilator 5.054, z486_MiSTer clone, local patch, disk image, build. `--packages` as root for apt | none |
+
+From PowerShell use `wsl -d Ubuntu --exec bash /mnt/d/git/...` (with plain
+`wsl -d Ubuntu -- ...` the login shell expands `$?` and other `$` text first).
 
 Outputs go to `build/<label>/` (ignored by git). Each run appends WNS/WHS,
 Vivado version and commit to `reports/runs.log` (tracked); copy reports worth
@@ -241,3 +246,80 @@ keeping into `reports/`.
 7. ~~Keys from the UART~~ (done) → real keyboard (PmodPS2 on the
    daughterboard) → sound (PmodI2S2) → Ethernet
    (NE2000-style card on the RTL8211EG) → PMU counters (`docs/platforms.md`).
+
+## Open items
+
+- VGA: a dark vertical stripe runs through the first character column on
+  the Dell LCD (it showed once the image was shifted right with manual
+  adjust). Not yet known whether it comes from our VGA output (timing,
+  blanking at the left edge) or from the monitor, which sat idle for years.
+  The user will try another monitor first.
+- x87 timing: the full PC with x87 (`build_pc.tcl 75 1`) reaches ~71 MHz
+  (WNS -0.716 at 75 MHz); every failing path is inside the CPU's address
+  unit. Closing it needs CPU RTL changes, on a branch of the z486
+  submodule.
+- Roadmap past bring-up (user, 2026-12-06): x87 FPU, PMU counters with
+  bare-metal test programs, a branch predictor, prefetch. Utilization was
+  kept low (26.5% LUTs with x87) to leave room for these. End goal: Linux.
+
+## Research direction (user, 2026-12-07)
+
+Measured against nand2mario's z86 (https://nand2mario.github.io/posts/2026/z86/,
+Pentium Pro-style OOO; FULL 3-wide 167k LUTs CPU+L2, 1.03 DMIPS/MHz; LITE
+1-decode/2-issue 78k LUTs; signoff Fmax 108-112 MHz on UltraScale+, headline
+numbers at 150 MHz overclocked). Aims:
+
+- Performance per LUT: strong performance in smaller FPGAs. Single-issue
+  out-of-order is a candidate. The bar: z86 LITE's DOOM per MHz equals
+  z486's (37 fps per 100 MHz each), so a single-decode OOO must beat that,
+  most likely by hiding memory latency. TetriumSX (in-order 486SX, 18.5k
+  ALMs) reaches 54 fps per 100 MHz, near z86 FULL's 58.
+- Clock: high Fmax at signoff (slow corner), not overclocked.
+- SMP: two or more cores, coherent caches, APICs, SMP Linux.
+- Tools: PMU and live telemetry, built to be reusable on other cores.
+- Methods taken from z86: Verilator cosim against 86Box at retirement
+  with portable snapshots (z486_MiSTer `verilator/` already has this:
+  `--cosim`, `--snapshot-dir`, 86Box branch `z486-cosim` checked out), and
+  an on-chip debugger that freezes the CPU clock with a BUFGCE after
+  draining in-flight AXI/IDE transfers, with register and pipeline readout,
+  a retire-trace ring, breakpoints, stepping and a deadlock watchdog
+  (z86-dbg: ~470 LUTs, 1 BRAM36). Our transport would be the UART or JTAG,
+  since we have no ARM PS.
+- Cosim setup (2026-12-07): WSL2 Ubuntu 26.04 (default distro, user
+  `nomura`). Linux-side clone `~/z486_MiSTer` (LF endings; submodules
+  cloned from the D: checkout at their recorded commits). Verilator 5.054
+  built from source in `~/opt/verilator` (Ubuntu's 5.032 can't parse the
+  sources); apt packages: build-essential, libsdl2-dev, libpng-dev,
+  liblz4-dev, zstd (snapshots go through the `zstd` command), nasm, flex,
+  bison. Build: `make VERILATOR_X_FLAGS=-Wno-UNOPTPUBLIC` with
+  `~/opt/verilator/bin` first on PATH. Local workarounds, all upstream
+  issues to report: `gen_state_table.py` patched for 5.054's class layout
+  (ports in a named `__VprimaryPorts` struct, members declared `::CData`);
+  `main.cpp` includes `../../12.386tang/verilator/scancode.h` (symlinked at
+  `~/12.386tang`); the default disk is `../../sdcard/freedos.img`
+  (`~/sdcard`, unzipped from `verilator/freedos.zip`).
+- Cosim results: `make test-cosim-irq-cs` passes (2.67M instructions, no
+  divergence, ~60 s). About 255-290k CPU clocks/s with cosim on.
+- Clean baseline (2026-12-07): FreeDOS 1.3 from `freedos.img` (64 MB,
+  default menu entry, JemmEx) boots to `C:\>` under cosim with no
+  divergence: ~146M instructions, ~600M CPU clocks (8 s of real time at
+  75 MHz), most of it in V86 mode under JemmEx. Snapshots in
+  `~/snap/freedos` (boot) and `~/snap/freedos2` (JemmEx to prompt; the last
+  is near the prompt). It first diverged at JemmEx's `MOV CR0` (PE=1):
+  z486 holds CPL in CS[1:0] and clears it on entering protected mode
+  (`z486.sv`, "Entering protected mode makes CPL 0"), while 86Box keeps the
+  real-mode selector and holds CPL in CS's descriptor. Both are valid
+  until the next CS load; only PUSH CS / MOV r,CS in that window would
+  show it. Fixed in the cosim comparison: a CS difference confined to RPL
+  is accepted when z486's RPL equals the reference CPL in protected mode.
+- Local patches to the Linux clone (state-table generator for Verilator
+  5.054, the CS comparison): `sim/cosim/z486_mister_wsl.patch` (applied by
+  `setup_wsl.sh`). Upstream candidates. The regression is
+  `sim/cosim/run_cosim.sh` with baselines pinned in
+  `~/z486-cosim/baselines` (`pre_jemmex`, `near_prompt`); a planted CPU bug
+  (CPL 1 on entering protected mode) failed `pmode` in 30 s, as it should.
+- Snapshots log one reference/SDRAM RAM byte difference now and then, at
+  a different address each time (stack, e.g. 0009FB82, 000010EE). Guest
+  RAM restores from the reference's copy. Probably one store still in
+  flight in z486 when the snapshot is taken (the reference steps at issue
+  and every CPU write is compared when it happens); not proven.

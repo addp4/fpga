@@ -1,0 +1,116 @@
+diff --git a/verilator/cosim/cosim86.c b/verilator/cosim/cosim86.c
+index 35b03ff..7dbd7bf 100644
+--- a/verilator/cosim/cosim86.c
++++ b/verilator/cosim/cosim86.c
+@@ -702,6 +702,8 @@ void cosim_reset(void) {
+ 
+ uint32_t cosim_eip(void) { return cpu_state.pc; }
+ uint16_t cosim_cs(void) { return CS; }
++int cosim_cpl(void) { return CPL; }
++int cosim_protected(void) { return (msw & 1) && !(cpu_state.eflags & VM_FLAG); }
+ uint32_t cosim_reg(int r) { return cpu_state.regs[r & 7].l; }
+ uint32_t cosim_eflags(void) { flags_rebuild(); return cpu_state.flags | (cpu_state.eflags << 16); }
+ int cosim_halted(void) { return was_hlt; }
+diff --git a/verilator/cosim/cosim86.h b/verilator/cosim/cosim86.h
+index 0cbb19d..c0e690a 100644
+--- a/verilator/cosim/cosim86.h
++++ b/verilator/cosim/cosim86.h
+@@ -44,6 +44,11 @@ void cosim_adopt_flags(uint32_t dut_eflags);
+ 
+ uint32_t cosim_eip(void);
+ uint16_t cosim_cs(void);
++/* CPL (from CS's descriptor DPL) and whether the CPU is in protected mode
++ * outside V86. Right after MOV CR0 sets PE, 86Box keeps the real-mode CS
++ * selector while z486 clears its RPL (z486 holds CPL in CS[1:0]). */
++int cosim_cpl(void);
++int cosim_protected(void);
+ uint32_t cosim_reg(int r);          /* 0..7: EAX ECX EDX EBX ESP EBP ESI EDI */
+ uint32_t cosim_eflags(void);
+ int cosim_at_rep_string(void);      /* the instruction at CS:EIP is a REP string op */
+diff --git a/verilator/cosim/cosim86_stub.c b/verilator/cosim/cosim86_stub.c
+index 975b28b..757b48e 100644
+--- a/verilator/cosim/cosim86_stub.c
++++ b/verilator/cosim/cosim86_stub.c
+@@ -28,6 +28,8 @@ int cosim_interrupt(int vector) { (void)vector; return COSIM_ERROR; }
+ void cosim_adopt_flags(uint32_t dut_eflags) { (void)dut_eflags; }
+ uint32_t cosim_eip(void) { return 0; }
+ uint16_t cosim_cs(void) { return 0; }
++int cosim_cpl(void) { return 0; }
++int cosim_protected(void) { return 0; }
+ uint32_t cosim_reg(int r) { (void)r; return 0; }
+ uint32_t cosim_eflags(void) { return 0; }
+ int cosim_at_rep_string(void) { return 0; }
+diff --git a/verilator/cosim_host.cpp b/verilator/cosim_host.cpp
+index 04c52ec..8bd8075 100644
+--- a/verilator/cosim_host.cpp
++++ b/verilator/cosim_host.cpp
+@@ -222,7 +222,15 @@ bool process_issues() {
+         // Compare the complete logical PC: an IRQ handler can have the same
+         // offset as the interrupted code in a different segment. EIP alone
+         // would run that code again before noticing the pending interrupt.
+-        const auto same_pc = [&]() { return cosim_eip() == ev.eip && cosim_cs() == ev.cs; };
++        // Between MOV CR0 (PE=1) and the next CS load, z486 shows CS with
++        // RPL = CPL = 0 while 86Box keeps the real-mode selector; accept a
++        // difference confined to RPL when z486's RPL is the reference CPL.
++        const auto same_cs = [&]() {
++            const uint16_t rcs = cosim_cs();
++            if (rcs == ev.cs) return true;
++            return cosim_protected() && ((rcs ^ ev.cs) & 0xfffc) == 0 && (ev.cs & 3) == cosim_cpl();
++        };
++        const auto same_pc = [&]() { return cosim_eip() == ev.eip && same_cs(); };
+         if (!same_pc() && !g_vectors.empty()) {
+             int v = g_vectors.front();
+             g_vectors.pop_front();
+diff --git a/verilator/gen_state_table.py b/verilator/gen_state_table.py
+index 64054d7..1e1ca81 100644
+--- a/verilator/gen_state_table.py
++++ b/verilator/gen_state_table.py
+@@ -18,18 +18,33 @@ from pathlib import Path
+ obj_dir, prefix, out_path = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+ 
+ MEMBER = re.compile(
+-    r"^\s*(?:CData|SData|IData|QData|EData|VlWide<\d+>|VlUnpacked<.*>)(?:/\*[^*]*\*/)?\s+(\w+);\s*$")
++    r"^\s*(?:::)?(?:CData|SData|IData|QData|EData|VlWide<\d+>|VlUnpacked<.*>)(?:/\*[^*]*\*/)?\s+(\w+);\s*$")
+ PORT = re.compile(r"^\s*VL_(?:IN|OUT|INOUT)(?:8|16|64|W)?\((\w+),")
+ # Scheduler bookkeeping that is not design state.
+ SKIP = re.compile(r"z486_cpu|^__V(?:stl|ico|act|nba|m_|Didinit|DidInit)|IterCount")
+ 
+ 
++PORT_STRUCT = re.compile(r"^\s*\}\s*(\w+);\s*$")
++
++
+ def members(header):
++    """(name, access) pairs. Newer Verilator keeps top-level ports in a named
++    struct (`} __VprimaryPorts;`), so their access path gets that prefix."""
++    text = header.read_text().splitlines()
++    port_prefix = ""
++    for line in text:
++        m = PORT_STRUCT.match(line)
++        if m and m.group(1).startswith("__V") and "Ports" in m.group(1):
++            port_prefix = m.group(1) + "."
+     names = []
+-    for line in header.read_text().splitlines():
+-        m = MEMBER.match(line) or PORT.match(line)
++    for line in text:
++        m = MEMBER.match(line)
++        if m and not SKIP.search(m.group(1)):
++            names.append((m.group(1), m.group(1)))
++            continue
++        m = PORT.match(line)
+         if m and not SKIP.search(m.group(1)):
+-            names.append(m.group(1))
++            names.append((m.group(1), port_prefix + m.group(1)))
+     return names
+ 
+ 
+@@ -64,8 +79,8 @@ lines += [
+ ]
+ count = 0
+ for expr, cls, label in classes:
+-    for name in members(class_header(cls)):
+-        lines.append(f'    out.push_back({{"{label}.{name}", &{expr}->{name}, sizeof({expr}->{name})}});')
++    for name, access in members(class_header(cls)):
++        lines.append(f'    out.push_back({{"{label}.{name}", &{expr}->{access}, sizeof({expr}->{access})}});')
+         count += 1
+ lines.append("}")
+ out_path.write_text("\n".join(lines) + "\n")
