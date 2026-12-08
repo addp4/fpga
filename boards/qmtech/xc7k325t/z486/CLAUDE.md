@@ -17,8 +17,9 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
   ignores `*.rpt`, so add `!` rules here to track a report).
 - `D:\git\z486_MiSTer\src\z486` — z486 CPU sources (submodule; newest copy).
   `scripts/env.tcl` finds it by walking up from this folder; override with
-  `Z486_CPU_DIR`. Don't edit it in place: changes to CPU RTL go on a branch
-  in that submodule. Never commit z486 microcode/ROM images to the public
+  `Z486_CPU_DIR`. Don't edit it in place: changes to CPU RTL go on our fork
+  of z486_MiSTer (not proposed upstream for now; user, 2026-12-07).
+  Never commit z486 microcode/ROM images to the public
   repo (not covered by z486's Apache license); builds copy them into build/.
 - `D:\git\z486_XL` — Xilinx (KV260) reference: AArch64 host services, DDR
   bridge, `deps/z486-pc` PC chipset.
@@ -39,7 +40,7 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
   unverified). D4 is the power LED. Chip marking shows no speed-grade line;
   treat as -1. JTAG IDCODE 0x43651093. Pmods J11 (bank 15), J12/J13 (bank 14), all 3.3 V.
   Pmod pinout: 1-4 and 7-10 signals, 5/11 GND, 6/12 3.3 V.
-- Debug UART: FT232RL USB-serial adapter = COM3 on the build PC, 115200 8N1,
+- Debug UART: FT232RL USB-serial adapter = COM3 on the build PC, 8N1 (115200 for the cm4 builds; the PC build, `build_pc.tcl`, uses 1 Mbaud),
   wired to J13: pin 1 (A24, FPGA TX) -> adapter RX, pin 2 (B26, FPGA RX) <-
   adapter TX, pin 5 GND. The adapter's TX idles at 3.7 V (above the bank's
   recommended input maximum), so a Schottky diode sits in series on that wire,
@@ -72,7 +73,10 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
   pin 6 (A9, FPGA RX) <- adapter TX, pin 3 GND. Same 3.7 V idle problem as
   on J13: Schottky in series on the adapter's TX (cathode toward the
   adapter) and a pull-up from A9 to 3V3 (U5 pin 1). On the daughterboard
-  these balls are Pmod B pins 1 and 7.
+  these balls are Pmod B pins 1 and 7. Runs at 1 Mbaud in both directions
+  (2026-12-08). 3 Mbaud waits for a resistor divider in place of the
+  Schottky (user, 2026-12-08): with the pull-up, RX rising edges are likely
+  too slow for 333 ns bits (3 Mbaud was not tried).
 - The z486 CPU can use at most 128 MB: its L1 caches tag only 27 physical
   address bits (`PHYS_ADDR_BITS` in `l1_cache.sv` and `l1_icache.sv`), so
   higher addresses alias in the cache. The CPU builds decode RAM only below
@@ -105,7 +109,8 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
   `vivado.bat -mode batch -nojournal -log build/<name>.log -source scripts/<x>.tcl -tclargs ...`
 - Use forward slashes in Tcl paths.
 - nasm 3.02 at `%LOCALAPPDATA%\bin\NASM` (not on PATH; the build finds it).
-  No Verilator yet.
+  Python 3.13 (user install, `py` or `python`; pyserial) for host tools.
+  Verilator: in WSL only (`sim/cosim/`).
 
 ## Builds
 
@@ -119,7 +124,8 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 | `scripts/build_cm4_cpu_ddr3.tcl` | Bitstream: z486 with RAM in DDR3 (XL bridge, L2 off, AXI clock converter, MIG), runs `firmware/ddr3.asm`; `Z486_ILA=1` adds a bus ILA | `[mhz] [x87] [nasm -D...]` |
 | `scripts/build_pc.tcl` | Bitstream: z486-pc chipset (`system.sv`, top `rtl/pc_top.sv`) on DDR3, BIOS preloaded, BIOS console and POST codes on a UART, SD card as the IDE hard disk. `cm4`: log on J13, SD Pmod on J12. `core`: core board + RP2040 daughterboard, log on U5 pins 5/6, SD socket and VGA on the daughterboard. BIOS images from `Z486_ROM_DIR` or z486_MiSTer/verilator; `Z486_BIOS_NOPATCH` keeps INT 10h output (set it once a screen is attached) | `[mhz] [x87] [cm4\|core]` |
 | `scripts/program_jtag.tcl` | Load a bitstream over JTAG (volatile) | `<file.bit>` |
-| `scripts/capture_uart.ps1` | Capture the debug UART to a file; start it before loading a bitstream | `-Seconds N [-Port COM3] [-Out file]` |
+| `scripts/capture_uart.ps1` | Capture the debug UART to a file; start it before loading a bitstream | `-Seconds N [-Port COM3] [-Baud 1000000] [-Out file]` |
+| `scripts/check_debug_uart.py` | Debug UART check, both directions: captures the PC build's log, then after boot types a DEBUG session that writes "ZOK" to port 402h; exit 0 if it comes back. Start it, then load the bitstream | `[--port COM3] [--baud 1000000] [--boot-wait 60]` |
 | `sim/run_tb_ata.sh` | xsim: `ata_sd_host` against z486_MiSTer's `ide.v` (probe, IDENTIFY, read, write) | none |
 | `sim/run_tb_kbd.sh` | xsim: `uart_keyboard` (ASCII to PS/2 set 2: shift, Ctrl, arrows, ESC) | none |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
@@ -216,6 +222,11 @@ keeping into `reports/`.
   and an early PowerShell capture loop dropped all data (fixed:
   `scripts/capture_uart.ps1`).
 
+- 2026-12-08, debug UART at 1 Mbaud (`DEBUG_BAUD`, `build_pc.tcl 75 0 core`
+  WNS +0.203, WHS +0.053): `scripts/check_debug_uart.py` passes: banner,
+  BIOS log, SD boot, and "ZOK" typed through DEBUG comes back. The log
+  starts with one 0x00 byte as the FPGA configures.
+
 ## Rules
 
 - Trust only the final post-route `report_timing_summary` (setup and hold),
@@ -245,7 +256,7 @@ keeping into `reports/`.
 6. Core board: ~~BIOS log over the FT232RL, daughterboard, SD boot~~ (done) → ~~VGA~~ (done; `Z486_BIOS_NOPATCH` puts the BIOS text on screen too).
 7. ~~Keys from the UART~~ (done) → real keyboard (PmodPS2 on the
    daughterboard) → sound (PmodI2S2) → Ethernet
-   (NE2000-style card on the RTL8211EG) → PMU counters (`docs/platforms.md`).
+   (NE2000-style card on the RTL8211EG) → PMU counters (`docs/pmu.md`).
 
 ## Open items
 
@@ -276,7 +287,11 @@ numbers at 150 MHz overclocked). Aims:
   ALMs) reaches 54 fps per 100 MHz, near z86 FULL's 58.
 - Clock: high Fmax at signoff (slow corner), not overclocked.
 - SMP: two or more cores, coherent caches, APICs, SMP Linux.
-- Tools: PMU and live telemetry, built to be reusable on other cores.
+- Tools: PMU and live telemetry, built to be reusable on other cores
+  (design: `docs/pmu.md`; phase 0 needs no CPU change). RDTSC, CPUID and
+  a minimal CR4 will be added on our CPU fork (user, 2026-12-07); new Linux
+  kernels (7.1 phase-out) also need CMPXCHG8B, deferred. CPUID vendor
+  string: our own, `z486z486z486` (user, 2026-12-08; `docs/pmu.md`).
 - Methods taken from z86: Verilator cosim against 86Box at retirement
   with portable snapshots (z486_MiSTer `verilator/` already has this:
   `--cosim`, `--snapshot-dir`, 86Box branch `z486-cosim` checked out), and

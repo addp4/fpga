@@ -12,6 +12,8 @@
 #     mhz    50, 75, 80 or 100 (default 75)
 #     x87    0 or 1 (default 0)
 #     board  cm4 or core (default cm4)
+#   Z486_DEBUG_BAUD  debug UART baud rate (default 1000000; 3000000, the
+#                    FT232RL's maximum, once RX has a resistor divider)
 #
 # BIOS images are not in this repository. They are read from Z486_ROM_DIR, or
 # from z486_MiSTer/verilator (boot0.rom = 64 KB PC BIOS, boot1.rom = 32 KB VGA
@@ -108,6 +110,10 @@ rom_to_hex64 [file join $rom_dir boot1.rom] [file join $build_dir boot1.hex] 327
 # becomes
 #   push bp / mov bp,sp / push dx / mov al,[bp+4] / mov dx,0402h / out dx,al /
 #   pop dx / pop bp / ret / nop / nop
+set debug_baud 1000000
+if {[info exists ::env(Z486_DEBUG_BAUD)]} { set debug_baud $::env(Z486_DEBUG_BAUD) }
+puts "Debug UART: $debug_baud baud"
+
 set bios_patches {}
 if {![info exists ::env(Z486_BIOS_NOPATCH)]} {
     lappend bios_patches {0x0673 5589e553b40e8a460431dbcd105b5dc3 5589e5528a4604ba0204ee5a5dc39090}
@@ -192,7 +198,8 @@ synth_design -top pc_top -part $part \
     -verilog_define $defines \
     -generic "SYS_FREQ=[expr {$cpu_mhz * 1000000}]" \
     -generic "CLKOUT_DIVIDE=$divide($cpu_mhz)" \
-    -generic "ENABLE_X87=$enable_x87"
+    -generic "ENABLE_X87=$enable_x87" \
+    -generic "DEBUG_BAUD=$debug_baud"
 report_utilization -file [file join $build_dir utilization_synth.rpt]
 
 opt_design -directive Explore

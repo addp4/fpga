@@ -1,0 +1,473 @@
+# PMU and live telemetry: design
+
+Status: design, 2026-12-07. Nothing built yet. This replaces the sketch in
+`platforms.md` ("PMU workstream").
+
+## Goals
+
+1. Measure z486 as it is now: where cycles go in FreeDOS, DOOM, Dhrystone,
+   CoreMark. That tells us what the out-of-order, clock and SMP work should
+   fix first.
+2. Let unmodified programs be profiled. A DOS game can't be rebuilt to call
+   a profiler, so sampling must happen in hardware, invisible to software.
+3. Live view. Counters and samples stream to a host while the PC runs; no
+   stop, dump and reboot.
+4. Reusable on other cores (a future OOO z486, SMP, other projects). Only a
+   thin adapter knows the core; the counter block, transports and host tool
+   don't.
+5. Small: about 1.5K LUTs, so it fits on small FPGAs next to the CPU.
+
+Not goals: architectural compatibility with any real x86 PMU (a 486 has no
+MSRs or RDPMC), or cycle-exact trace (that's the debugger's retire-trace
+ring, a separate block that can share the transport).
+
+## Block diagram
+
+```
+ z486 CPU ──pmu_events──┐                    ┌── pmu_iobus ──── x86 IN/OUT (IO_BASE, 8 ports)
+ (branch: event port)   │                    │
+ system.sv ─cpu_eip/cs/pe/vm─┤  pmu_core     ├── pmu_telemetry ─ COBS frames ── UART / RP2040 link
+ pc_top: ext_mem0/1, MIG ────┤  (counters,   │                                   └─ host: pmu_host.py
+                        └──► filters,       └── sample FIFO (EIP samples on overflow)
+                              shadows)
+```
+
+Files (all in this repo's `rtl/pmu/` except the CPU adapter):
+
+| Module | Knows about | Purpose |
+|---|---|---|
+| `z486_pmu_events` (CPU branch) | z486 internals | Packs internal signals into the `pmu_events` port |
+| `pmu_board_events` | pc_top, system.sv ports | Memory-bus events, mode bits, EIP |
+| `pmu_core` | nothing core-specific | Event select, filters, counters, shadows, overflow |
+| `pmu_iobus` | 8-bit PC I/O bus | x86 register access |
+| `pmu_telemetry` | byte stream (valid/ready) | Periodic frames and sample records |
+| `pmu_pkg` (generated) | event table | Event numbers and widths |
+| `tools/pmu/` | event table | Host viewer, CSV logger, profiler; DOS `PMU.COM` |
+
+The event table (`tools/pmu/events.yaml`) is the single source: it generates
+`pmu_pkg.sv` and the host tool's names, so RTL and tools can't disagree.
+
+## Event interface
+
+The adapter presents a flat vector of events, each a small unsigned
+increment per cycle:
+
+```systemverilog
+// pmu_pkg (generated)
+localparam int PMU_NEV      = 64;   // event slots
+localparam int PMU_INC_BITS = 2;    // per-cycle increment 0..3 (room for superscalar)
+typedef logic [PMU_INC_BITS-1:0] pmu_inc_t;
+// pmu_events[i] = how many times event i happened this cycle
+```
+
+Plus a context word, used by filters and samples, not counted:
+`{cpl[1:0], pe, vm, cs[15:0], eip[31:0]}`.
+
+Events are registered once in the adapter and once in `pmu_core`, so their
+logic never sits on the CPU's critical paths. Two cycles' latency doesn't
+matter for counting.
+
+Rules for adapters:
+
+- One-bit events are level ("cycles in which X") or pulse ("times X
+  happened"). Edge mode in the counter turns a level into a count of
+  episodes, e.g. "number of D-cache fills" from "cycles a fill is
+  outstanding".
+- Latency is measured as occupancy: count "cycles with a read outstanding"
+  and "reads issued". Average latency is the quotient (Little's law), with
+  no per-request timers.
+- An event that doesn't exist on a core reads as zero; its number stays
+  reserved.
+
+## Event list (z486)
+
+Signal names are from the CPU source at z486_MiSTer `c1b99f3`. "Board"
+events need no CPU change; "CPU" events need the event port on a branch.
+Each CPU signal must be checked on the branch before use.
+
+| # | Event | Kind | Source | Where |
+|---|---|---|---|---|
+| 0 | Cycles (CPU clock enabled) | level | constant 1, gated by the clock enable | board |
+| 1 | Instructions issued | pulse | `i_issue && !stall` (cosim's issue count) | CPU |
+| 2 | Stall cycles | level | `stall` | CPU |
+| 3 | Microcode cycles | level | `uc_active` | CPU |
+| 4 | Halted cycles (HLT) | level | `halted` | CPU |
+| 5 | Prefetch-queue flushes (taken jumps, calls, returns, far transfers) | pulse | `q_flush` | CPU |
+| 6 | Decode starved (nothing to issue, not halted, no stall) | level | `!pb_valid && !uc_active && !halted` | CPU |
+| 7 | Throttle parked | level | `throttle_parked_r` | CPU |
+| 8 | I-cache lookups | pulse | `l1_icache` lookup valid | CPU |
+| 9 | I-cache misses (fill started) | pulse | `l1_icache.fill_requested` rising | CPU |
+| 10 | D-cache accesses | pulse | `dcache_req_valid && dcache_req_accepted` | CPU |
+| 11 | D-cache misses (fill started) | pulse | `l1_cache.fill_requested` rising | CPU |
+| 12 | Store queue full cycles | level | `storeq_count == STOREQ_DEPTH` | CPU |
+| 13 | TLB misses (page walks) | pulse | `paging_unit.walk_request` rising | CPU |
+| 14 | Prefetch page walks | pulse | paging FSM enters `PG_PF_WALKING` | CPU |
+| 15 | Page-walk cycles | level | walker busy | CPU |
+| 16 | Interrupts taken | pulse | `interrupt_at_boundary` | CPU |
+| 17 | x87 instructions | pulse | x87 issue | CPU |
+| 18 | x87 busy wait cycles | level | integer side waiting on x87 | CPU |
+| 19 | Faults and exceptions | pulse | `any_fault_issue` | CPU |
+| 32 | CPU memory requests | pulse | `ext_mem0_valid && ext_mem0_ready` | board |
+| 33 | CPU line reads (cache fills) | pulse | same, `ext_mem0_line_read` | board |
+| 34 | CPU memory writes | pulse | same, `ext_mem0_write` | board |
+| 35 | CPU memory wait cycles | level | `ext_mem0_valid && !ext_mem0_ready` | board |
+| 36 | CPU reads outstanding (occupancy) | level | request accepted until `resp_valid` | board |
+| 37 | DMA requests (IDE, floppy, SB) | pulse | `ext_mem1_valid && ext_mem1_ready` | board |
+| 38 | DDR3 app commands | pulse | MIG `app_en && app_rdy` | board |
+| 39 | DDR3 reads outstanding | level | MIG read occupancy | board |
+| 40 | VGA framebuffer reads | pulse | `ddram_rd` (VGA side) | board |
+| 41 | I/O port accesses | pulse | system.sv I/O bus (needs a port tap) | board |
+
+Derived metrics the host tool prints: IPC, CPI stack (stall / microcode /
+starved / memory wait shares), miss rates, average memory latency,
+DDR bandwidth.
+
+## Counter block (`pmu_core`)
+
+Parameters: `NEV` (64), `NPROG` (8), `WIDTH` (48), `NCORES` (1).
+
+- 2 fixed counters (cycles, instructions) and 8 programmable ones, all 48
+  bits: 22 days at 150 MHz before wrapping.
+- Per programmable counter, an event-select register:
+
+| Bits | Field | Meaning |
+|---|---|---|
+| 7:0 | event | event number |
+| 8 | en | count |
+| 9 | edge | count 0→1 transitions of a level event |
+| 10 | inv | count cycles where the event is 0 |
+| 13:11 | thresh | if nonzero, count cycles where increment ≥ thresh |
+| 18:14 | mode mask | count only in: real, V86, CPL0, CPL1-2, CPL3 |
+| 19 | ovf_sample | on overflow, capture a sample record |
+| 20 | ovf_irq | on overflow, raise the PMU interrupt |
+| 23:21 | reserved | |
+| 27:24 | core | SMP: core number, or 15 = sum of all cores |
+
+- Global control: enable, freeze, clear all, snapshot all. Freeze also
+  follows the debugger's clock freeze, so counters stop exactly when the
+  CPU does.
+- Snapshot copies every counter into a shadow bank in one cycle, so a
+  reader (x86 or telemetry) sees all counters from the same instant.
+  Telemetry and x86 reads each have their own snapshot, so they never
+  disturb each other.
+- Mode filter: CPL comes from `cpu_cs[1:0]` in protected mode (z486 keeps
+  CPL there, see the cosim notes in `CLAUDE.md`), real mode from `!cpu_pe`,
+  V86 from `cpu_vm`.
+
+Timing: a 48-bit adder is 12 CARRY4s. To keep it out of the way at 150 MHz
+and above, each counter is split into a 16-bit low part and a 32-bit high
+part, with the carry registered between them; the snapshot logic accounts
+for the one-cycle pending carry. Event select is a 64:1 mux of 2-bit
+values, registered.
+
+Cost estimate (7-series): counters and adders ~500 LUT / 480 FF, shadows
+480 FF ×2, select muxes ~350 LUT, filters and control ~150 LUT, I/O adapter
+~100 LUT, telemetry ~300 LUT, sample FIFO 1 BRAM18. About 1.4K LUTs, 1.8K
+FFs, 1 BRAM: under 1% of the K325T, a few percent of an Artix-7 35T.
+These figures are for `STORAGE = "FABRIC"`; see "Alternatives considered:
+counter storage" for the RAM and DSP options.
+
+## Hardware sampling (profiling unmodified programs)
+
+A counter is preloaded with `-period` and set to `ovf_sample`. On overflow
+the PMU captures a sample record into the FIFO and reloads the counter. No
+interrupt reaches the CPU, so it works for any program, with interrupts
+off, in any mode, including BIOS code.
+
+Sample record (12 bytes): counter number, mode bits, CS, EIP, CS base
+(`cpu_cs_base`, so the host can form linear addresses without reading
+descriptor tables), and a 16-bit cycle timestamp.
+
+Examples:
+
+- Every 10 000 cycles → time profile (where the time goes).
+- Every 100 D-cache misses → which code misses.
+- Every TLB miss → page-walk hot spots.
+
+Skid: `cpu_eip` is the instruction at or just after the event, typically
+one to a few instructions late. Good enough for function-level profiles;
+the debugger's retire trace is for exact attribution.
+
+The host turns linear addresses into names when a map file exists (OpenWatcom
+or NASM `.map` for our own programs, DOS4GW/DOOM symbols if available),
+otherwise it shows a histogram by 64-byte block and segment.
+
+`ovf_irq` is the optional software path, for an OS-level profiler (Linux
+`perf` later). It raises an ISA IRQ, parameter `IRQ`, default 11. IRQ 11
+is the only line system.sv leaves unconnected; it uses 0-10 and 12-15.
+A control bit (GCTRL bit 4) switches it to NMI instead.
+
+Background: Linux on a 486 had no PMU and no local APIC, so it never had
+NMI-based sampling. The old kernel profiler (`profile=` boot option,
+`readprofile`) sampled EIP in the PIT's IRQ0 tick. Today's `perf` on a CPU
+without a PMU uses hrtimer software events, which go through the same kind
+of maskable interrupt. Time spent with interrupts disabled is charged to
+the point where they are re-enabled. A maskable IRQ is therefore what a
+486 Linux expects, and a perf driver can claim it with `request_irq`. NMI
+removes the interrupts-off blind spot, but DOS memory managers hook NMI
+(INT 2), and on Linux it needs a registered NMI handler, so it stays
+optional. Hardware sampling into the FIFO has no blind spot and needs no
+CPU interrupt, so the IRQ path only has to be good enough for `perf`.
+
+## x86 access (`pmu_iobus`)
+
+System.sv's I/O bus is 8 bits wide; 32-bit `IN`/`OUT` arrive as byte
+accesses. The PMU takes 8 ports at parameter `IO_BASE` (8-aligned). The
+default is 8890h, next to the speed-control block at 8888h-888Fh. Whether
+anything probes that range isn't known yet. A wrong guess costs only a
+rebuild, and software finds the base by probing for the ID bytes (or from a
+command-line option to `PMU.COM`).
+
+| Port | R/W | Function |
+|---|---|---|
+| base+0 | R/W | INDEX: register number |
+| base+1 | R/W | GCTRL: bit0 enable, bit1 freeze, bit2 clear all (self-clearing), bit3 snapshot, bit4 overflow interrupt is NMI, bit7 overflow pending (write 1 to clear) |
+| base+2 | R | ID: 'P' (50h) |
+| base+3 | R | version |
+| base+4 to base+7 | R/W | DATA: 32-bit view of the indexed register, byte 0 at base+4 |
+
+Indexed registers:
+
+| Index | Register |
+|---|---|
+| 00h | config: number of counters, width, number of events, cores |
+| 01h | overflow status, one bit per counter |
+| 02h | telemetry period in cycles (0 = off) |
+| 03h | telemetry control: which counters are in a frame, sampling on/off |
+| 10h + 2n | counter n bits 31:0 (n = 0 cycles, 1 instructions, 2-9 programmable) |
+| 11h + 2n | counter n bits 47:32 |
+| 30h + n | event select for counter n (n = 2-9) |
+| 40h + n | reload value for counter n bits 31:0 (sampling period) |
+
+Reads come from the x86 shadow bank: set GCTRL.snapshot, then read any
+counters without tearing. Writing a counter writes the live counter.
+
+Software:
+
+- `PMU.COM` (NASM, tiny): `PMU RUN prog args` programs events, runs the
+  program, and prints counts and derived metrics. `PMU SET`, `PMU READ`,
+  `PMU CLEAR` for scripts.
+- A header plus `.asm` library for bare-metal tests and OpenWatcom C
+  (Dhrystone, CoreMark, memory latency/bandwidth sweeps).
+
+## Telemetry (`pmu_telemetry`)
+
+Every telemetry period the block takes a snapshot and sends a frame on a
+byte stream. Sample records are sent as their own frames when the FIFO has
+data.
+
+Framing follows the planned RP2040 link (channel byte, `platforms.md`): COBS-encoded
+packets, `0x00` delimiter.
+
+```
+counters frame:  chan=10h | seq | flags(frozen, overflow, fifo lost) |
+                 t_cycles[31:0] | delta[i][31:0] for each enabled counter |
+                 cpl/pe/vm | CS | EIP | crc8
+sample frame:    chan=11h | seq | n | n × 12-byte record | crc8
+```
+
+Counters are sent as 32-bit deltas since the previous frame (enough for
+periods up to 28 s at 150 MHz). The host keeps the 48-bit totals; a lost
+frame is visible as a gap in `seq` and costs only that interval.
+
+Bandwidth: 10 counters ≈ 60 bytes per frame.
+
+| Link | Rate | Frames/s (counters only) |
+|---|---|---|
+| FT232 debug UART, 1 Mbaud (shared with the BIOS log; 2026-12-08) | 100 KB/s | 1 000 plus a few thousand samples/s |
+| Same, 3 Mbaud once RX has a resistor divider | 300 KB/s | as the RP2040 link below |
+| RP2040 link, 3 Mbaud UART | 300 KB/s | 1 000 plus ~20K samples/s |
+| JTAG (BSCANE2 + `hw_server`) | ~1 MB/s | lab use without the RP2040 |
+
+Until the RP2040 link exists, telemetry shares J13 TX with the BIOS log
+through a small two-input arbiter that never splits a frame. Log bytes are
+sent as plain text; each PMU frame is COBS-encoded and has a `0x00` before
+and after it. Log text never contains `0x00`, so the host tool shows bytes
+outside delimiters as the log and decodes the rest as frames.
+
+Host tool (`tools/pmu/pmu_host.py`, Python, pyserial):
+
+- `live`: terminal or matplotlib view of IPC, CPI stack, miss rates,
+  memory latency and bandwidth, updating at the frame rate.
+- `log`: CSV with one row per frame, for later plots.
+- `profile`: collects sample frames, prints the hottest addresses,
+  functions or blocks; can write a flame-graph-compatible file.
+- `program`: sets events and periods over the link once the link has a
+  receive side (RP2040), or by asking the user to run `PMU SET` until then.
+
+## Reuse on other cores
+
+A new core needs:
+
+1. An adapter producing `pmu_events` (with whatever subset it has) and the
+   context word.
+2. An entry in `events.yaml` for any event that is new.
+3. A register adapter for its bus. `pmu_iobus` covers 8-bit PC I/O; an
+   AXI-Lite or Wishbone adapter is about 100 lines.
+
+`pmu_core`, `pmu_telemetry`, the frame format and the host tool are
+unchanged. The OOO z486 would add events such as ROB full, issue-queue
+full, branch mispredicts and retired vs issued instructions; the 2-bit
+increments already allow more than one per cycle.
+
+SMP: `NCORES` instances of the event vector feed one `pmu_core`. Each
+event select picks a core or the sum. Shared events (DDR, coherence
+traffic, snoops) are core-independent. Samples carry the core number.
+
+## Verification
+
+- Unit test: `pmu_core` under Verilator with random event streams against a
+  C++ model, including the split-carry snapshot and overflow reload.
+- Cosim: the cosim harness already counts issued instructions and cycles.
+  After a run, the PMU's instruction counter must equal the harness's issue
+  count, and its cycle counter the cycle count (exactly, from the same
+  reset). Add this check to `sim/cosim/run_cosim.sh` once the PMU is in the
+  simulated system.
+- Hardware calibration programs: a loop of known length (instructions =
+  iterations × body), a strided memory sweep (D-cache misses match the
+  expected count once the array exceeds 8 KB), and cycles against the PIT.
+
+## Time-stamp counter (RDTSC)
+
+Decision (user, 2026-12-07): add RDTSC to z486, on a CPU branch.
+
+Why: it makes cycle timing available to any program with no PMU driver.
+It also prepares for newer Linux. In 2025 Ingo Molnar proposed making TSC
+and CMPXCHG8B (CX8) mandatory on 32-bit x86, which drops the 486. The tip
+tree took "Remove M486/M486SX/ELAN support" in March 2026, and Phoronix
+expected the phase-out to begin in Linux 7.1. Check mainline for the final
+state. Such a kernel checks the CPUID feature bits at boot and refuses to
+start without both TSC and CX8. RDTSC alone therefore isn't enough for new
+kernels; existing kernels up to that change (including the LTS releases)
+run on a 486 without either.
+
+The TSC lives in the PMU block, not the CPU: one free-running 64-bit
+counter on the CPU clock (stopped by the debugger's freeze, like the PMU
+counters), wired into the CPU as an input port `tsc[63:0]`. With SMP, every
+core reads the same counter, so the TSCs are synchronized by construction,
+which Linux wants for a usable TSC clocksource. The clock is fixed, and the
+speed throttle parks instructions rather than slowing the clock, so the TSC
+rate is constant. The PMU's cycle counter can be a copy of it.
+
+What the CPU needs, roughly in order of size:
+
+| Item | Work | Size |
+|---|---|---|
+| RDTSC (`0F 31`) | Decoder entry; a short microcode routine writing EAX then EDX from the `tsc` input (registered once at the port) | small: a day or two plus tests |
+| CR4.TSD | RDTSC at CPL > 0 raises #GP(0) when CR4.TSD = 1 | small, but needs CR4 (next row) |
+| CPUID and EFLAGS.ID | z486 has neither today. Software detects CPUID by toggling EFLAGS bit 21, so that bit must become writable. CPUID leaf 0 (vendor string, max leaf 1) and leaf 1 (family 4, feature bits FPU when x87 is enabled, TSC, CX8 once it exists) | a few days |
+| CR4 | Linux assumes a CPU with CPUID also has CR4 and reads and writes it. A minimal CR4: TSD implemented, the other bits read as 0 and writes of 0 accepted | small, with CPUID |
+| CMPXCHG8B (`0F C7 /1`) | 64-bit compare of EDX:EAX with m64; if equal store ECX:EBX, else load m64 into EDX:EAX; locked. On z486's 32-bit data path that is two loads and two conditional stores, which must be atomic with respect to DMA and snoops, and must fault before any store if either dword faults (including an operand that crosses a page) | the largest item: a week or more with tests |
+
+Cosim: 86Box's 486 models have neither RDTSC nor CPUID. The harness
+treats RDTSC as a nondeterministic read: after z486 runs it, the reference
+gets z486's EDX:EAX (as for I/O port reads). For CPUID, the reference's
+answer is replaced with z486's, or its CPU model is patched to match. Both
+are small harness changes, on top of the existing `z486_mister_wsl.patch`.
+
+Order: RDTSC, CPUID, EFLAGS.ID and CR4 together, since a TSC that CPUID
+doesn't report is invisible to Linux. CMPXCHG8B is deferred (user,
+2026-12-07); it comes back when booting a current kernel becomes a goal.
+
+Where the CPU changes live (user, 2026-12-07): our own fork of z486_MiSTer,
+not proposed upstream for now, so the work doesn't wait on discussion with
+z486's author. The PMU event port, RDTSC, CPUID and CR4 all go there. The
+fork keeps upstream's history so its fixes can still be merged in.
+
+CPUID vendor string: our own (user, 2026-12-08, to try first). What the
+clones of the era did:
+
+| CPU | Vendor string |
+|---|---|
+| Intel 486 (later steppings), Pentium | `GenuineIntel` |
+| AMD Am486, Am5x86, K5 | `AuthenticAMD` |
+| Cyrix 5x86, 6x86 | `CyrixInstead` (CPUID off by default; enabled through a Cyrix configuration register) |
+| UMC U5S | `UMC UMC UMC ` |
+| NexGen Nx586 | `NexGenDriven` |
+| IDT WinChip | `CentaurHauls` |
+| Rise mP6 | `RiseRiseRise` |
+| National Semiconductor Geode | `Geode by NSC` |
+
+Every clone used its own string; none claimed `GenuineIntel`. Software
+that cares mostly reads the family and feature bits; Linux handles an
+unknown vendor with its generic code. Choice: `z486z486z486` (12
+characters, in the repeated style of UMC and Rise), family 4, and only the
+feature bits that are really implemented. It is one constant in the CPUID
+routine, so it can change if some program turns out to need `GenuineIntel`.
+
+## Phases
+
+| Phase | What | Needs CPU or system.sv change? |
+|---|---|---|
+| 0 | `pmu_core` + `pmu_telemetry` in `pc_top` with board events (32-40) and the `cpu_eip`/`cpu_cs`/`cpu_pe`/`cpu_vm` ports system.sv already exports. Time and memory-miss profiles of unmodified DOS programs over the debug UART. Host `live`, `log`, `profile` | No |
+| 1 | CPU event port (events 1-19) on our fork of z486_MiSTer; cosim instruction-count check | CPU fork |
+| 2 | `pmu_iobus` at `IO_BASE` (default 8890h), `PMU.COM`, bare-metal benchmark set | system.sv branch: an external I/O window |
+| 3 | Overflow interrupt for software profiling; debugger clock-freeze tie-in | system.sv branch |
+| 3b | TSC in the PMU block; RDTSC, CPUID, EFLAGS.ID, minimal CR4 in the CPU; cosim harness support. CMPXCHG8B deferred | CPU fork |
+| 4 | RP2040 link transport (shared with COM1, keyboard); host-side programming | RP2040 firmware |
+| 5 | SMP and OOO events | with those cores |
+
+Phase 0 is useful immediately: it answers "where does DOOM spend its time"
+with no change to the CPU or chipset.
+
+## Alternatives considered: counter storage
+
+Decision (2026-12-07): counter storage becomes a `pmu_core` parameter,
+`STORAGE = "FABRIC" | "RAM" | "DSP"`. Phase 0 on the K325T uses `FABRIC`.
+The K325T has 840 DSPs and about 200K LUTs, mostly free, so saving PMU
+resources there doesn't matter.
+
+| Option | How | Cost (8-10 counters) | Good | Bad |
+|---|---|---|---|---|
+| `FABRIC` | Flip-flops and carry-chain adders, split 16/32 with a registered carry | ~500 LUT, ~480 FF for the counters | Simple, portable, atomic snapshot | Cost grows linearly with counters and width |
+| `RAM` | One 5-bit pre-counter per event in fabric. A single 48-bit adder visits each counter slot in LUTRAM or block RAM in turn. With 8 counters each slot is visited every 8 cycles, at most 24 counts, so 5 bits never overflow | ~150-200 LUT, hardly more for 32-64 counters | Best for small FPGAs and many counters (SMP, OOO); every family has LUTRAM or block RAM (iCE40: block RAM) | A snapshot is spread over one pass of the adder (≤ 8 cycles); overflow is seen up to 8 cycles late, adding to sampling skid |
+| `DSP` | One DSP48E1 per counter as a 48-bit accumulator (P = P + C); the pattern detector flags overflow; switch the DSP to load C for one cycle to preload a sampling period | Saves ~500 LUT / 480 FF; 1 DSP per counter | Runs at 400+ MHz with no carry split; overflow detection for free | Select muxes, filters and shadows stay in fabric; an atomic shadow needs a second, cascaded DSP. Competes with the multiplier, x87 and audio for DSPs (the PC build uses 9, 28 with x87). Inference is reliable in Vivado, less so in Yosys and other tools, so other vendors need hand-instantiated primitives |
+
+Where each fits: `FABRIC` by default; `RAM` for small parts (Artix-7 50T,
+Spartan-7, ECP5) or large counter counts; `DSP` only when DSPs are spare
+and a few fast, wide counters are wanted.
+
+Another option: 16- to 24-bit hardware counters, extended to 48 bits by
+the host from telemetry deltas (already how frames work) or by an overflow
+interrupt on the x86 side. It combines with `RAM` or `FABRIC`.
+
+## Alternatives considered: memory-mapped registers instead of I/O ports
+
+Decision (2026-12-07): the x86 register interface uses I/O ports, not
+MMIO.
+
+Why not MMIO:
+
+- **Reachable from DOS.** Any real-mode or V86 program can use `IN`/`OUT`.
+  An MMIO window above 1 MB needs unreal mode, DPMI or XMS tricks from DOS.
+  A window below 1 MB would go in the upper memory area, where free space
+  depends on option ROMs, the EMS page frame and the UMBs JemmEx creates,
+  so it changes from one setup to the next.
+- **Never cached, never reordered.** z486 caches memory and has a 4-entry
+  store queue; I/O accesses bypass both and are serialized. An MMIO window
+  must be uncached explicitly. z486 has one uncached device window
+  (`ENABLE_DEVICE_MMIO`), and the Voodoo (zsst) uses it as its PCI BAR, so
+  the PMU would need a second one in the CPU.
+- **No CPU change.** The I/O window is a chipset change only, in
+  system.sv's I/O decode. An MMIO window is a CPU change.
+- **Speed doesn't matter here.** MMIO's real advantage is width: one 32-bit
+  read instead of four byte reads on the 8-bit I/O bus. A full snapshot of
+  10 counters is about 90 I/O accesses, a few microseconds. Telemetry and
+  sampling don't use the x86 path at all.
+- **Linux is fine either way** (`request_region` or `ioremap`).
+
+MMIO stays right for other cores. Non-x86 cores have no I/O space, so they
+get an AXI-Lite or Wishbone register adapter on `pmu_core`. If x86 software
+ever reads counters in a hot path, for example `perf` at every context
+switch, add an MMIO adapter as a second front end; `pmu_core` doesn't
+change.
+
+## Open questions
+
+1. I/O port window: check that nothing in the BIOS, FreeDOS drivers or
+   JemmEx probes or traps the 8 ports at `IO_BASE` (default 8890h). If
+   something does, move `IO_BASE`.
+2. The exact source signal for each CPU event (table above) is checked when
+   the branch is made.
+3. Does any program we care about refuse to run without `GenuineIntel`?
+   Check when CPUID exists.

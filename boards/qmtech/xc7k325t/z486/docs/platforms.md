@@ -77,6 +77,8 @@ What moving to the core board changes:
 
 ## PMU workstream
 
+Superseded by the full design in `pmu.md`; kept as the original sketch.
+
 A 486 has no RDTSC and no MSRs, so the counters sit outside the ISA: a small block on the chipset's I/O bus, fed by event wires from the core.
 
 - 8 counters, 48 bits each, plus a free-running cycle counter. Each counter has an event select; there's a global freeze/clear. About 1-2K LUTs.

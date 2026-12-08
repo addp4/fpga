@@ -22,3 +22,4 @@
 2026-12-06 20:22  core-uart-test               vivado=2026.2 commit=e650acb-dirty WNS=15.773 WHS=0.114 dir=core-uart-test
 2026-12-06 20:48  core-pc-75mhz                vivado=2026.2 commit=e650acb-dirty WNS=0.134 WHS=0.051 dir=core-pc-75mhz
 2026-12-06 21:54  core-pc-75mhz                vivado=2026.2 commit=e650acb-dirty WNS=0.243 WHS=0.051 dir=core-pc-75mhz
+2026-12-08 00:25  core-pc-75mhz                vivado=2026.2 commit=729d9df-dirty WNS=0.203 WHS=0.053 dir=core-pc-75mhz

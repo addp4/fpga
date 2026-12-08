@@ -12,7 +12,9 @@
 //
 // J13 TX carries the BIOS debug log: system.sv's dbg_uart_byte stream (BIOS
 // writes to I/O port 0x402, plus its watchdog messages) and each new POST
-// code as "<xx>", through a FIFO, at 115200 8N1. COM1 itself is not
+// code as "<xx>", through a FIFO, at DEBUG_BAUD 8N1. Default 1 Mbaud; 3 Mbaud
+// (the FT232RL's maximum) needs a faster RX edge than the series-Schottky
+// wiring gives. COM1 itself is not
 // implemented in system.sv yet. This BIOS build prints its own messages
 // (panics included) only to the screen, through INT 10h.
 //
@@ -39,7 +41,8 @@
 module pc_top #(
     parameter int   SYS_FREQ      = 75_000_000,
     parameter real  CLKOUT_DIVIDE = 8.0,
-    parameter       ENABLE_X87    = 1'b0
+    parameter       ENABLE_X87    = 1'b0,
+    parameter int   DEBUG_BAUD    = 1_000_000   // debug UART, both directions
 ) (
     input  logic        clk_in,     // 50 MHz, F22
     output logic [`Z486_LEDS-1:0] led,
@@ -227,7 +230,7 @@ logic       kbclk_to_pc, kbdat_to_pc, kbclk_from_pc, kbdat_from_pc;
 logic [7:0] rx_byte, key_data;
 logic       rx_byte_valid, key_we, key_ready;
 
-uart_rx #(.CLKS_PER_BIT((SYS_FREQ + 57_600) / 115_200)) key_rx (
+uart_rx #(.CLKS_PER_BIT((SYS_FREQ + DEBUG_BAUD / 2) / DEBUG_BAUD)) key_rx (
     .clk(clk_sys), .rst(1'b0), .rx(uart_rx), .data(rx_byte), .valid(rx_byte_valid));
 
 uart_keyboard #(.ESC_WAIT(SYS_FREQ / 50)) key_map (
@@ -418,7 +421,7 @@ system #(
 
 // ---------------------------------------------------------------- debug log
 // Banner on every PC reset, then the BIOS debug bytes. 4 KB FIFO; bytes that
-// arrive while it is full are dropped (the BIOS runs far faster than 115200).
+// arrive while it is full are dropped (the BIOS can outrun the UART).
 localparam int BANNER_LEN = 30;
 localparam logic [8*30-1:0] BANNER_TEXT =
     {8'h0d, 8'h0a, "z486 PC on QMTech XC7K325T", 8'h0d, 8'h0a};
@@ -558,7 +561,7 @@ initial begin
     pc_reset_q = 1'b1;
 end
 
-uart_tx #(.CLKS_PER_BIT((SYS_FREQ + 57_600) / 115_200)) debug_tx (
+uart_tx #(.CLKS_PER_BIT((SYS_FREQ + DEBUG_BAUD / 2) / DEBUG_BAUD)) debug_tx (
     .clk(clk_sys), .rst(1'b0), .data(tx_data), .valid(tx_valid),
     .ready(tx_ready), .tx(uart_tx));
 
