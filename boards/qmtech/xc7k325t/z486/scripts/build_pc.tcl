@@ -172,6 +172,10 @@ foreach src [concat $pkgs $rest] { read_patched $src $build_dir }
 read_verilog -sv [list \
     $bridge_src \
     [file join $proj_dir rtl uart.sv] \
+    [file join $proj_dir rtl pmu pmu_pkg.sv] \
+    [file join $proj_dir rtl pmu pmu_core.sv] \
+    [file join $proj_dir rtl pmu pmu_link.sv] \
+    [file join $proj_dir rtl pmu pmu_board_events.sv] \
     [file join $proj_dir rtl cm4_ddr3_mem.sv] \
     [file join $proj_dir rtl bios_preload.sv] \
     [file join $proj_dir rtl ps2_kbd_responder.sv] \

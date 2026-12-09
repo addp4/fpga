@@ -128,6 +128,9 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 | `scripts/check_debug_uart.py` | Debug UART check, both directions: captures the PC build's log, then after boot types a DEBUG session that writes "ZOK" to port 402h; exit 0 if it comes back. Start it, then load the bitstream | `[--port COM3] [--baud 1000000] [--boot-wait 60]` |
 | `sim/run_tb_ata.sh` | xsim: `ata_sd_host` against z486_MiSTer's `ide.v` (probe, IDENTIFY, read, write) | none |
 | `sim/run_tb_kbd.sh` | xsim: `uart_keyboard` (ASCII to PS/2 set 2: shift, Ctrl, arrows, ESC) | none |
+| `sim/run_tb_pmu.sh` | xsim: `pmu_core` + `pmu_link` with known event patterns; the TX bytes are decoded by `sim/check_tb_pmu.py` with the host tool's own decoder; exit 0 = PASS. Also fails if `pmu_pkg.sv` is stale | none |
+| `tools/pmu/pmu_host.py` | **PMU host tool** over the debug UART (close the terminal first): `info`, `set N EVENT`, `live`, `log FILE`, `profile` (hardware EIP sampling), `read`/`write`/`off`. Design: `docs/pmu.md` | `[--port COM3] [--baud 1000000] <cmd>` |
+| `tools/pmu/gen_pkg.py` | Regenerate `rtl/pmu/pmu_pkg.sv` after editing `tools/pmu/events.toml` | `[--check]` |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 | `sim/cosim/run_cosim.sh` | **CPU regression**: z486 vs 86Box in lockstep (WSL2). Syncs CPU RTL from `D:\git\z486_MiSTer\src\z486`, rebuilds, runs tiers; exit 0 = all passed; results to `reports/cosim_runs.log`. Run `quick` after every CPU change. See `sim/cosim/README.md` | `quick` (~4 min) \| `full` \| `smoke pmode prompt dos boot baseline`, `--no-sync`, `--keep-going` |
 | `sim/cosim/setup_wsl.sh` | One-time cosim setup (re-runnable): Verilator 5.054, z486_MiSTer clone, local patch, disk image, build. `--packages` as root for apt | none |
@@ -226,6 +229,18 @@ keeping into `reports/`.
   WNS +0.203, WHS +0.053): `scripts/check_debug_uart.py` passes: banner,
   BIOS log, SD boot, and "ZOK" typed through DEBUG comes back. The log
   starts with one 0x00 byte as the FPGA configures.
+- 2026-12-08, PMU phase 0 (`rtl/pmu/`, `docs/pmu.md`): board events and
+  hardware EIP sampling, host link on the debug UART. `sim/run_tb_pmu.sh`
+  passes. `build_pc.tcl 75 0 core` WNS +0.156, WHS +0.055, 43.4K LUTs
+  (PMU 2.9K: `pmu_core` 1.5K LUTs / 2.3K FFs / 1.5 BRAM36, `pmu_link`
+  1.35K LUTs, more than estimated, likely its 112-bit frame shifter). On
+  the board: `check_debug_uart.py` still passes (log and keyboard go
+  through `pmu_link`); `pmu_host.py info/live/profile` work. At the idle
+  FreeDOS prompt: cycles exactly 75,000,000/s; the D-cache is
+  write-through, so ~6.7M writes/s against ~48K line fills/s; average line
+  fill ~35.6 cycles from DDR3; profile 84% V86 (DOS under JemmEx), 16%
+  CPL0 (JemmEx monitor); hot spots in DOS in the HMA and the BIOS
+  keyboard poll at FE800h.
 
 ## Rules
 

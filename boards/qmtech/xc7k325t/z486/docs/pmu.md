@@ -1,6 +1,6 @@
 # PMU and live telemetry: design
 
-Status: design, 2026-12-07. Nothing built yet. This replaces the sketch in
+Status: phase 0 built and working on the core board (2026-12-08); later phases are design. This replaces the sketch in
 `platforms.md` ("PMU workstream").
 
 ## Goals
@@ -26,7 +26,7 @@ ring, a separate block that can share the transport).
 ```
  z486 CPU ──pmu_events──┐                    ┌── pmu_iobus ──── x86 IN/OUT (IO_BASE, 8 ports)
  (branch: event port)   │                    │
- system.sv ─cpu_eip/cs/pe/vm─┤  pmu_core     ├── pmu_telemetry ─ COBS frames ── UART / RP2040 link
+ system.sv ─cpu_eip/cs/pe/vm─┤  pmu_core     ├── pmu_link ─ framed bytes ── UART / RP2040 link
  pc_top: ext_mem0/1, MIG ────┤  (counters,   │                                   └─ host: pmu_host.py
                         └──► filters,       └── sample FIFO (EIP samples on overflow)
                               shadows)
@@ -40,12 +40,14 @@ Files (all in this repo's `rtl/pmu/` except the CPU adapter):
 | `pmu_board_events` | pc_top, system.sv ports | Memory-bus events, mode bits, EIP |
 | `pmu_core` | nothing core-specific | Event select, filters, counters, shadows, overflow |
 | `pmu_iobus` | 8-bit PC I/O bus | x86 register access |
-| `pmu_telemetry` | byte stream (valid/ready) | Periodic frames and sample records |
+| `pmu_link` | byte stream (valid/ready) | Telemetry and sample frames out, command frames in, sharing the UART with the log and keyboard |
 | `pmu_pkg` (generated) | event table | Event numbers and widths |
-| `tools/pmu/` | event table | Host viewer, CSV logger, profiler; DOS `PMU.COM` |
+| `tools/pmu/` | event table | `pmu_proto.py` (protocol), `pmu_host.py` (viewer, CSV logger, profiler); later DOS `PMU.COM` |
 
-The event table (`tools/pmu/events.yaml`) is the single source: it generates
-`pmu_pkg.sv` and the host tool's names, so RTL and tools can't disagree.
+The event table (`tools/pmu/events.toml`, read with Python's built-in
+`tomllib`) is the single source: `tools/pmu/gen_pkg.py` generates
+`rtl/pmu/pmu_pkg.sv` from it, and the host tool reads it directly, so RTL
+and tools can't disagree. `sim/run_tb_pmu.sh` fails if the package is stale.
 
 ## Event interface
 
@@ -154,11 +156,15 @@ Parameters: `NEV` (64), `NPROG` (8), `WIDTH` (48), `NCORES` (1).
   CPL there, see the cosim notes in `CLAUDE.md`), real mode from `!cpu_pe`,
   V86 from `cpu_vm`.
 
-Timing: a 48-bit adder is 12 CARRY4s. To keep it out of the way at 150 MHz
-and above, each counter is split into a 16-bit low part and a 32-bit high
-part, with the carry registered between them; the snapshot logic accounts
-for the one-cycle pending carry. Event select is a 64:1 mux of 2-bit
-values, registered.
+Timing: a 48-bit adder is 12 CARRY4s, a few nanoseconds, so phase 0 uses a
+plain full-width add at 75 MHz. If it ever limits the clock (150 MHz and
+above), split each counter into a 16-bit low part and a 32-bit high part
+with the carry registered between them, and let the snapshot account for
+the pending carry. Event select is a 64:1 mux of 2-bit values, registered.
+
+As built: every counter is programmable (counter 0 defaults to cycles,
+counter 1 to instructions). "Clear all" restarts a sampling counter's
+period instead of zeroing it.
 
 Cost estimate (7-series): counters and adders ~500 LUT / 480 FF, shadows
 480 FF ×2, select muxes ~350 LUT, filters and control ~150 LUT, I/O adapter
@@ -167,6 +173,13 @@ FFs, 1 BRAM: under 1% of the K325T, a few percent of an Artix-7 35T.
 These figures are for `STORAGE = "FABRIC"`; see "Alternatives considered:
 counter storage" for the RAM and DSP options.
 
+Measured (phase 0 build, 2026-12-08): `pmu_core` 1.5K LUTs, 2.3K FFs,
+1.5 BRAM36 (the 512 × 112-bit sample FIFO); `pmu_link` 1.35K LUTs, 0.4K
+FFs; 2.9K LUTs in all, 1.4% of the K325T. The core is on estimate; the link
+is about four times it, most likely its 112-bit frame shift register with
+eight load sources. Sending records and counters through a byte-select mux
+instead should bring it near the estimate, which matters on small parts.
+
 ## Hardware sampling (profiling unmodified programs)
 
 A counter is preloaded with `-period` and set to `ovf_sample`. On overflow
@@ -174,9 +187,11 @@ the PMU captures a sample record into the FIFO and reloads the counter. No
 interrupt reaches the CPU, so it works for any program, with interrupts
 off, in any mode, including BIOS code.
 
-Sample record (12 bytes): counter number, mode bits, CS, EIP, CS base
+Sample record (14 bytes): counter number, mode bits, CS, EIP, CS base
 (`cpu_cs_base`, so the host can form linear addresses without reading
-descriptor tables), and a 16-bit cycle timestamp.
+descriptor tables), and a 16-bit cycle timestamp. If two sampling counters
+overflow in the same cycle, the lower-numbered one is recorded and the
+other counts as lost.
 
 Examples:
 
@@ -250,25 +265,39 @@ Software:
 - A header plus `.asm` library for bare-metal tests and OpenWatcom C
   (Dhrystone, CoreMark, memory latency/bandwidth sweeps).
 
-## Telemetry (`pmu_telemetry`)
+## Telemetry and host link (`pmu_link`)
 
-Every telemetry period the block takes a snapshot and sends a frame on a
-byte stream. Sample records are sent as their own frames when the FIFO has
-data.
+Every telemetry period the link takes a snapshot and sends a counters
+frame. Sample records go out in their own frames, up to 8 records each, so
+a sample frame holds the UART for at most about 1.2 ms at 1 Mbaud. A
+counters frame starts when the UART is free, so the interval between frames
+varies a little; each frame carries its own TSC, so rates stay exact.
 
-Framing follows the planned RP2040 link (channel byte, `platforms.md`): COBS-encoded
-packets, `0x00` delimiter.
+Framing: `0x00`, the payload and a crc8 (polynomial 07h), `0x00`. Inside,
+`0x00` is sent as `DB DC` and `DB` as `DB DD` (SLIP-style escaping). Every
+frame starts with a channel byte, as the planned RP2040 link uses
+(`platforms.md`). COBS was the first choice, but it needs the whole frame
+buffered before sending; escaping streams with no buffer.
 
 ```
-counters frame:  chan=10h | seq | flags(frozen, overflow, fifo lost) |
-                 t_cycles[31:0] | delta[i][31:0] for each enabled counter |
-                 cpl/pe/vm | CS | EIP | crc8
-sample frame:    chan=11h | seq | n | n × 12-byte record | crc8
+counters 10h | seq | flags | mask[2] | tsc[31:0] | value[31:0] per mask bit |
+             mode | CS | EIP | crc8
+         flags: [0] frozen [1] overflow [2] samples lost [3] tick missed
+samples  11h | seq | n | n × 14-byte record | crc8
+reply    12h | seq | index | data[31:0] | crc8
 ```
 
-Counters are sent as 32-bit deltas since the previous frame (enough for
-periods up to 28 s at 150 MHz). The host keeps the 48-bit totals; a lost
-frame is visible as a gap in `seq` and costs only that interval.
+Counters are sent as the low 32 bits of their totals, not as deltas, so the
+link needs no copy of the previous frame. The host extends them to 48-bit
+totals from successive frames (fine for intervals up to 57 s at 75 MHz). A
+lost frame shows as a gap in `seq` and costs only that interval.
+
+Commands come in on the same UART's RX, which also carries keyboard input.
+A `0x00` opens a command frame (same escaping); every other byte goes on to
+the keyboard. Command: `20h, op, index, data[31:0], crc8`, op 1 = write
+register, op 2 = read register (answered with a reply frame). One read may
+be outstanding: the host waits for each reply. So the host can program the
+PMU in phase 0, before the x86 port interface exists.
 
 Bandwidth: 10 counters ≈ 60 bytes per frame.
 
@@ -281,19 +310,27 @@ Bandwidth: 10 counters ≈ 60 bytes per frame.
 
 Until the RP2040 link exists, telemetry shares J13 TX with the BIOS log
 through a small two-input arbiter that never splits a frame. Log bytes are
-sent as plain text; each PMU frame is COBS-encoded and has a `0x00` before
-and after it. Log text never contains `0x00`, so the host tool shows bytes
-outside delimiters as the log and decodes the rest as frames.
+sent as plain text; each PMU frame has a `0x00` before and after it. Log
+text never contains `0x00`, so the host tool shows bytes outside delimiters
+as the log and decodes the rest as frames. A `0x00` followed by something
+other than a channel byte (the FPGA sends one `0x00` while it configures)
+is treated as log text.
 
-Host tool (`tools/pmu/pmu_host.py`, Python, pyserial):
+Host tool (`tools/pmu/pmu_host.py`, Python 3.11+, pyserial):
 
-- `live`: terminal or matplotlib view of IPC, CPI stack, miss rates,
-  memory latency and bandwidth, updating at the frame rate.
-- `log`: CSV with one row per frame, for later plots.
-- `profile`: collects sample frames, prints the hottest addresses,
-  functions or blocks; can write a flame-graph-compatible file.
-- `program`: sets events and periods over the link once the link has a
-  receive side (RP2040), or by asking the user to run `PMU SET` until then.
+- `info`: counters, their events and values, TSC.
+- `set N EVENT [--edge] [--inv] [--thresh K] [--modes ...]`: program a counter.
+- `live`: rates once a second, plus derived figures (average CPU read
+  latency, memory-wait share, line-fill bandwidth). Later: IPC and a CPI
+  stack once CPU events exist, and a graphical view.
+- `log FILE`: CSV with one row per frame (48-bit totals), for later plots.
+- `profile`: hardware EIP sampling; prints the share by mode and the
+  hottest 64-byte blocks of linear address, optionally every sample to CSV.
+  Later: map files and flame graphs.
+- `read`/`write`/`off`: raw register access; stop telemetry.
+
+The tool turns telemetry and sampling off when it exits, so a plain serial
+terminal sees only the log again.
 
 ## Reuse on other cores
 
@@ -301,7 +338,7 @@ A new core needs:
 
 1. An adapter producing `pmu_events` (with whatever subset it has) and the
    context word.
-2. An entry in `events.yaml` for any event that is new.
+2. An entry in `events.toml` for any event that is new.
 3. A register adapter for its bus. `pmu_iobus` covers 8-bit PC I/O; an
    AXI-Lite or Wishbone adapter is about 100 lines.
 
@@ -399,7 +436,7 @@ routine, so it can change if some program turns out to need `GenuineIntel`.
 
 | Phase | What | Needs CPU or system.sv change? |
 |---|---|---|
-| 0 | `pmu_core` + `pmu_telemetry` in `pc_top` with board events (32-40) and the `cpu_eip`/`cpu_cs`/`cpu_pe`/`cpu_vm` ports system.sv already exports. Time and memory-miss profiles of unmodified DOS programs over the debug UART. Host `live`, `log`, `profile` | No |
+| 0 (**done 2026-12-08**) | `pmu_core` + `pmu_link` in `pc_top` with board events (32-37, 40) and the `cpu_eip`/`cpu_cs`/`cpu_pe`/`cpu_vm` ports system.sv already exports. Time and memory-miss profiles of unmodified DOS programs over the debug UART. Host `live`, `log`, `profile` | No |
 | 1 | CPU event port (events 1-19) on our fork of z486_MiSTer; cosim instruction-count check | CPU fork |
 | 2 | `pmu_iobus` at `IO_BASE` (default 8890h), `PMU.COM`, bare-metal benchmark set | system.sv branch: an external I/O window |
 | 3 | Overflow interrupt for software profiling; debugger clock-freeze tie-in | system.sv branch |
@@ -428,7 +465,7 @@ Spartan-7, ECP5) or large counter counts; `DSP` only when DSPs are spare
 and a few fast, wide counters are wanted.
 
 Another option: 16- to 24-bit hardware counters, extended to 48 bits by
-the host from telemetry deltas (already how frames work) or by an overflow
+the host from successive telemetry values (already how frames work) or by an overflow
 interrupt on the x86 side. It combines with `RAM` or `FABRIC`.
 
 ## Alternatives considered: memory-mapped registers instead of I/O ports

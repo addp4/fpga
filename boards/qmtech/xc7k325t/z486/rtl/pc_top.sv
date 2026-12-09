@@ -227,21 +227,25 @@ logic       kbclk_to_pc, kbdat_to_pc, kbclk_from_pc, kbdat_from_pc;
 
 // Keyboard: characters typed into a terminal on the debug UART become PS/2
 // key presses (uart_keyboard), sent by the PS/2 keyboard model.
-logic [7:0] rx_byte, key_data;
-logic       rx_byte_valid, key_we, key_ready;
+logic [7:0] rx_byte, kb_byte, key_data;
+logic       rx_byte_valid, kb_byte_valid, key_we, key_ready;
 
 uart_rx #(.CLKS_PER_BIT((SYS_FREQ + DEBUG_BAUD / 2) / DEBUG_BAUD)) key_rx (
     .clk(clk_sys), .rst(1'b0), .rx(uart_rx), .data(rx_byte), .valid(rx_byte_valid));
 
 uart_keyboard #(.ESC_WAIT(SYS_FREQ / 50)) key_map (
     .clk(clk_sys), .reset(pc_reset),
-    .rx_data(rx_byte), .rx_valid(rx_byte_valid),
+    .rx_data(kb_byte), .rx_valid(kb_byte_valid),     // PMU command frames removed
     .key_ready, .key_data, .key_we);
 
 ps2_kbd_responder #(.SYS_FREQ(SYS_FREQ)) keyboard (
     .clk(clk_sys), .reset(pc_reset),
     .kbclk_to_pc, .kbdat_to_pc, .kbclk_from_pc, .kbdat_from_pc,
     .key_data, .key_we, .key_ready);
+
+logic        cpu_pe, cpu_vm;
+logic [15:0] cpu_cs;
+logic [31:0] cpu_eip, cpu_cs_base;
 
 system #(
     .SYS_FREQ        (SYS_FREQ),
@@ -399,11 +403,11 @@ system #(
     .debug_first_instruction(),
     .debug_post_code    (post_code),
     .debug_post_write   (post_write),
-    .cpu_pe             (),
-    .cpu_vm             (),
-    .cpu_cs             (),
-    .cpu_eip            (),
-    .cpu_cs_base        (),
+    .cpu_pe             (cpu_pe),
+    .cpu_vm             (cpu_vm),
+    .cpu_cs             (cpu_cs),
+    .cpu_eip            (cpu_eip),
+    .cpu_cs_base        (cpu_cs_base),
 
     .zsst_host_req_valid(),
     .zsst_host_req_ready(1'b0),
@@ -561,9 +565,66 @@ initial begin
     pc_reset_q = 1'b1;
 end
 
+// ---------------------------------------------------------------- PMU
+// Counters and live telemetry (docs/pmu.md, phase 0: board events and the
+// CPU context system.sv exports, no CPU change). pmu_link shares the UART:
+// the log above is its plain-text input; PMU frames go out between log
+// bytes, and command frames on RX are taken out before the keyboard.
+// The PMU is reset only at configuration, so it keeps counting through PC
+// resets.
+logic [3:0]  pmu_por = 4'hf;
+wire         pmu_rst = pmu_por != 0;
+always_ff @(posedge clk_sys) if (pmu_por != 0) pmu_por <= pmu_por - 1'b1;
+
+logic [pmu_pkg::PMU_NEV*pmu_pkg::PMU_INC_BITS-1:0] pmu_ev;
+logic [4:0]   pmu_mode;
+logic [7:0]   pmu_reg_addr;
+logic [31:0]  pmu_reg_wdata, pmu_reg_rdata;
+logic         pmu_reg_we;
+logic         tel_snap, tel_samples, pmu_frozen, pmu_any_ovf;
+logic [3:0]   tel_sel;
+logic [31:0]  tel_value, tel_tsc, tel_eip, tel_period;
+logic [4:0]   tel_mode;
+logic [15:0]  tel_cs, tel_mask, smp_level;
+logic [111:0] smp_data;
+logic         smp_valid, smp_pop, smp_lost_pulse;
+logic [7:0]   uart_tx_data;
+logic         uart_tx_valid, uart_tx_ready;
+
+pmu_board_events pmu_events (
+    .clk(clk_sys),
+    .mem0_valid, .mem0_ready, .mem0_write, .mem0_line_read, .mem0_resp_valid,
+    .mem0_line_resp_valid, .mem1_valid, .mem1_ready,
+    .aux_rd(preload_done && pc_aux_rd), .aux_busy,
+    .cpu_pe, .cpu_vm, .cpu_cs,
+    .ev(pmu_ev), .mode(pmu_mode));
+
+pmu_core #(.NCTR(10)) pmu (
+    .clk(clk_sys), .rst(pmu_rst),
+    .ev(pmu_ev), .mode(pmu_mode), .ctx_cs(cpu_cs), .ctx_eip(cpu_eip),
+    .ctx_cs_base(cpu_cs_base), .run(1'b1),
+    .reg_addr(pmu_reg_addr), .reg_wdata(pmu_reg_wdata), .reg_we(pmu_reg_we),
+    .reg_rdata(pmu_reg_rdata),
+    .tel_snap, .tel_sel, .tel_value, .tel_tsc, .tel_mode, .tel_cs, .tel_eip,
+    .tel_period, .tel_mask, .tel_samples, .frozen(pmu_frozen), .any_overflow(pmu_any_ovf),
+    .smp_data, .smp_valid, .smp_pop, .smp_level, .smp_lost_pulse,
+    .tsc(), .irq());
+
+pmu_link #(.NCTR(10), .RX_TIMEOUT(SYS_FREQ / 100)) pmu_uart (
+    .clk(clk_sys), .rst(pmu_rst),
+    .log_data(tx_data), .log_valid(tx_valid), .log_ready(tx_ready),
+    .tx_data(uart_tx_data), .tx_valid(uart_tx_valid), .tx_ready(uart_tx_ready),
+    .rx_data(rx_byte), .rx_valid(rx_byte_valid),
+    .kb_data(kb_byte), .kb_valid(kb_byte_valid),
+    .reg_addr(pmu_reg_addr), .reg_wdata(pmu_reg_wdata), .reg_we(pmu_reg_we),
+    .reg_rdata(pmu_reg_rdata),
+    .tel_snap, .tel_sel, .tel_value, .tel_tsc, .tel_mode, .tel_cs, .tel_eip,
+    .tel_period, .tel_mask, .tel_samples, .frozen(pmu_frozen), .any_overflow(pmu_any_ovf),
+    .smp_data, .smp_valid, .smp_pop, .smp_level, .smp_lost_pulse);
+
 uart_tx #(.CLKS_PER_BIT((SYS_FREQ + DEBUG_BAUD / 2) / DEBUG_BAUD)) debug_tx (
-    .clk(clk_sys), .rst(1'b0), .data(tx_data), .valid(tx_valid),
-    .ready(tx_ready), .tx(uart_tx));
+    .clk(clk_sys), .rst(1'b0), .data(uart_tx_data), .valid(uart_tx_valid),
+    .ready(uart_tx_ready), .tx(uart_tx));
 
 // ---------------------------------------------------------------- LEDs
 logic [25:0] heartbeat;

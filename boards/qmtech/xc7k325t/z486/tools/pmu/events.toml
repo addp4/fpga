@@ -1,0 +1,231 @@
+# PMU event table: the single source for event numbers and names.
+# tools/pmu/gen_pkg.py turns it into rtl/pmu/pmu_pkg.sv; the host tool reads
+# it directly. Design: docs/pmu.md.
+#
+#   kind   "pulse" (times it happened) or "level" (cycles in which it holds;
+#          the counter's edge mode turns a level into a count of episodes)
+#   where  "board" (pc_top / system.sv ports, no CPU change), "cpu" (needs the
+#          CPU event port on our z486_MiSTer fork), "reserved"
+#   impl   true if the current build drives it; others read as zero
+
+[config]
+nev      = 64     # event slots
+inc_bits = 2      # per-cycle increment 0..3
+
+[[event]]
+num = 0
+name = "cycles"
+kind = "level"
+where = "board"
+impl = true
+desc = "Cycles while the PMU runs"
+
+[[event]]
+num = 1
+name = "instructions"
+kind = "pulse"
+where = "cpu"
+desc = "Instructions issued (i_issue && !stall, the cosim issue count)"
+
+[[event]]
+num = 2
+name = "stall_cycles"
+kind = "level"
+where = "cpu"
+desc = "Pipeline stall cycles"
+
+[[event]]
+num = 3
+name = "ucode_cycles"
+kind = "level"
+where = "cpu"
+desc = "Cycles in a microcode routine"
+
+[[event]]
+num = 4
+name = "halted_cycles"
+kind = "level"
+where = "cpu"
+desc = "Cycles halted (HLT)"
+
+[[event]]
+num = 5
+name = "pq_flushes"
+kind = "pulse"
+where = "cpu"
+desc = "Prefetch-queue flushes (taken jumps, calls, returns, far transfers)"
+
+[[event]]
+num = 6
+name = "decode_starved"
+kind = "level"
+where = "cpu"
+desc = "Nothing to issue, not halted, no stall"
+
+[[event]]
+num = 7
+name = "throttle_parked"
+kind = "level"
+where = "cpu"
+desc = "Cycles parked by the speed throttle"
+
+[[event]]
+num = 8
+name = "icache_lookups"
+kind = "pulse"
+where = "cpu"
+desc = "I-cache lookups"
+
+[[event]]
+num = 9
+name = "icache_misses"
+kind = "pulse"
+where = "cpu"
+desc = "I-cache fills started"
+
+[[event]]
+num = 10
+name = "dcache_accesses"
+kind = "pulse"
+where = "cpu"
+desc = "D-cache requests accepted"
+
+[[event]]
+num = 11
+name = "dcache_misses"
+kind = "pulse"
+where = "cpu"
+desc = "D-cache fills started"
+
+[[event]]
+num = 12
+name = "storeq_full"
+kind = "level"
+where = "cpu"
+desc = "Store queue full cycles"
+
+[[event]]
+num = 13
+name = "tlb_misses"
+kind = "pulse"
+where = "cpu"
+desc = "Page walks requested"
+
+[[event]]
+num = 14
+name = "pf_page_walks"
+kind = "pulse"
+where = "cpu"
+desc = "Page walks for prefetch"
+
+[[event]]
+num = 15
+name = "walk_cycles"
+kind = "level"
+where = "cpu"
+desc = "Page walker busy cycles"
+
+[[event]]
+num = 16
+name = "interrupts"
+kind = "pulse"
+where = "cpu"
+desc = "Interrupts taken"
+
+[[event]]
+num = 17
+name = "x87_ops"
+kind = "pulse"
+where = "cpu"
+desc = "x87 instructions"
+
+[[event]]
+num = 18
+name = "x87_wait_cycles"
+kind = "level"
+where = "cpu"
+desc = "Integer side waiting on the x87"
+
+[[event]]
+num = 19
+name = "faults"
+kind = "pulse"
+where = "cpu"
+desc = "Faults and exceptions"
+
+[[event]]
+num = 32
+name = "mem_requests"
+kind = "pulse"
+where = "board"
+impl = true
+desc = "CPU memory requests accepted (ext_mem0)"
+
+[[event]]
+num = 33
+name = "mem_line_reads"
+kind = "pulse"
+where = "board"
+impl = true
+desc = "CPU cache-line reads accepted (cache fills)"
+
+[[event]]
+num = 34
+name = "mem_writes"
+kind = "pulse"
+where = "board"
+impl = true
+desc = "CPU memory writes accepted"
+
+[[event]]
+num = 35
+name = "mem_wait_cycles"
+kind = "level"
+where = "board"
+impl = true
+desc = "CPU memory request waiting for ready"
+
+[[event]]
+num = 36
+name = "mem_reads_outstanding"
+kind = "level"
+where = "board"
+impl = true
+desc = "CPU reads outstanding (occupancy; divide by reads for latency)"
+
+[[event]]
+num = 37
+name = "dma_requests"
+kind = "pulse"
+where = "board"
+impl = true
+desc = "DMA requests accepted (ext_mem1: IDE, floppy, sound)"
+
+[[event]]
+num = 38
+name = "ddr_commands"
+kind = "pulse"
+where = "board"
+desc = "DDR3 commands (MIG domain; needs a clock crossing)"
+
+[[event]]
+num = 39
+name = "ddr_reads_outstanding"
+kind = "level"
+where = "board"
+desc = "DDR3 reads outstanding (MIG domain)"
+
+[[event]]
+num = 40
+name = "aux_reads"
+kind = "pulse"
+where = "board"
+impl = true
+desc = "Chipset DDR port reads (VGA framebuffer)"
+
+[[event]]
+num = 41
+name = "io_accesses"
+kind = "pulse"
+where = "board"
+desc = "I/O port accesses (needs a system.sv tap)"

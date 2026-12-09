@@ -6,3 +6,4 @@ build/
 *.str
 usage_statistics_webtalk.*
 vivado_pid*.zip
+__pycache__/
