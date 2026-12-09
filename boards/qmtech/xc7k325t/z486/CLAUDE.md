@@ -15,10 +15,14 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
   (https://github.com/addp4/fpga, public, branch `main`). Commit only this
   folder's files unless asked; the repo root `.gitignore` also applies (it
   ignores `*.rpt`, so add `!` rules here to track a report).
-- `D:\git\z486_MiSTer\src\z486` — z486 CPU sources (submodule; newest copy).
-  `scripts/env.tcl` finds it by walking up from this folder; override with
-  `Z486_CPU_DIR`. Don't edit it in place: changes to CPU RTL go on our fork
-  of z486_MiSTer (not proposed upstream for now; user, 2026-12-07).
+- `D:\git\z486_k325t` — our fork of z486_MiSTer (branch `k325t`, also in
+  its `src/z486` submodule; remotes `local` = the clone below, `upstream` =
+  GitHub nand2mario; no GitHub fork yet). Holds the CPU changes (PMU event
+  port, later RDTSC/CPUID). `scripts/env.tcl` and the cosim prefer it;
+  `pc_top` needs its `cpu_perf_ev` port. Override with `Z486_CPU_DIR`.
+- `D:\git\z486_MiSTer\src\z486` — upstream z486 CPU sources (submodule),
+  kept unmodified for reference and merges. Don't edit it in place: CPU
+  changes go on the fork (not proposed upstream for now; user, 2026-12-07).
   Never commit z486 microcode/ROM images to the public
   repo (not covered by z486's Apache license); builds copy them into build/.
 - `D:\git\z486_XL` — Xilinx (KV260) reference: AArch64 host services, DDR
@@ -132,7 +136,7 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 | `tools/pmu/pmu_host.py` | **PMU host tool** over the debug UART (close the terminal first): `info`, `set N EVENT`, `live`, `log FILE`, `profile` (hardware EIP sampling), `read`/`write`/`off`. Design: `docs/pmu.md` | `[--port COM3] [--baud 1000000] <cmd>` |
 | `tools/pmu/gen_pkg.py` | Regenerate `rtl/pmu/pmu_pkg.sv` after editing `tools/pmu/events.toml` | `[--check]` |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
-| `sim/cosim/run_cosim.sh` | **CPU regression**: z486 vs 86Box in lockstep (WSL2). Syncs CPU RTL from `D:\git\z486_MiSTer\src\z486`, rebuilds, runs tiers; exit 0 = all passed; results to `reports/cosim_runs.log`. Run `quick` after every CPU change. See `sim/cosim/README.md` | `quick` (~4 min) \| `full` \| `smoke pmode prompt dos boot baseline`, `--no-sync`, `--keep-going` |
+| `sim/cosim/run_cosim.sh` | **CPU regression**: z486 vs 86Box in lockstep (WSL2). Syncs CPU RTL from the fork `D:\git\z486_k325t\src\z486`, rebuilds, runs tiers; each tier also checks the PMU instructions event against the issue count; exit 0 = all passed; results to `reports/cosim_runs.log`. Run `quick` after every CPU change. See `sim/cosim/README.md` | `quick` (~4 min) \| `full` \| `smoke pmode prompt dos boot baseline`, `--no-sync`, `--keep-going` |
 | `sim/cosim/setup_wsl.sh` | One-time cosim setup (re-runnable): Verilator 5.054, z486_MiSTer clone, local patch, disk image, build. `--packages` as root for apt | none |
 
 From PowerShell use `wsl -d Ubuntu --exec bash /mnt/d/git/...` (with plain
@@ -241,6 +245,21 @@ keeping into `reports/`.
   fill ~35.6 cycles from DDR3; profile 84% V86 (DOS under JemmEx), 16%
   CPL0 (JemmEx monitor); hot spots in DOS in the HMA and the BIOS
   keyboard poll at FE800h.
+- 2026-12-08, PMU phase 1: CPU event port (events 1-19, `perf_ev` in
+  `z486.sv`, taps in `l1_cache`, `l1_icache`, `paging_unit`) on the fork.
+  Cosim quick passes; the PMU instruction count equals the cosim issue
+  count in every tier (within the one-cycle register lag).
+  `build_pc.tcl 75 0 core` WNS +0.208, WHS +0.053, 42.8K LUTs.
+  `check_debug_uart.py` passes. Idle FreeDOS prompt: IPC 0.215 (CPI 4.66),
+  57% of cycles in microcode routines, 4.5% stalled, 4.8% decode-starved;
+  I-cache fills 48K/s = all the line reads the board sees (uncached BIOS
+  ROM fetches of the keyboard poll); D-cache misses ~0. Typing `dir /s`:
+  interrupts track timer + keyboard, 340 page walks, 201 D-cache misses,
+  no faults. The faults event counts only hardware-detected faults: in the
+  cosim pmode tier the reference delivers 19 #GP (V86 IOPL traps raised in
+  microcode) and the PMU counts 0; counting those would mean watching for
+  jumps to the microcode handler routines, so it is deferred (user,
+  2026-12-08). JemmEx's ring-0 time at the prompt is INT reflection, not faults.
 
 ## Rules
 

@@ -84,31 +84,32 @@ Rules for adapters:
 ## Event list (z486)
 
 Signal names are from the CPU source at z486_MiSTer `c1b99f3`. "Board"
-events need no CPU change; "CPU" events need the event port on a branch.
-Each CPU signal must be checked on the branch before use.
+events need no CPU change; "CPU" events come from the event port on our
+fork (as built in phase 1: `perf_ev` on `z486.sv`, `cpu_perf_ev` on
+`system.sv`, 2 bits per event, registered once in the CPU).
 
 | # | Event | Kind | Source | Where |
 |---|---|---|---|---|
 | 0 | Cycles (CPU clock enabled) | level | constant 1, gated by the clock enable | board |
-| 1 | Instructions issued | pulse | `i_issue && !stall` (cosim's issue count) | CPU |
+| 1 | Instructions issued | pulse | `i_issue` (cosim's issue count; it already includes `!stall`) | CPU |
 | 2 | Stall cycles | level | `stall` | CPU |
-| 3 | Microcode cycles | level | `uc_active` | CPU |
+| 3 | Microcode cycles | level | `uc_active && !recipe_state.hardwired` (a microcode routine, not a hardwired recipe) | CPU |
 | 4 | Halted cycles (HLT) | level | `halted` | CPU |
 | 5 | Prefetch-queue flushes (taken jumps, calls, returns, far transfers) | pulse | `q_flush` | CPU |
 | 6 | Decode starved (nothing to issue, not halted, no stall) | level | `!pb_valid && !uc_active && !halted` | CPU |
 | 7 | Throttle parked | level | `throttle_parked_r` | CPU |
-| 8 | I-cache lookups | pulse | `l1_icache` lookup valid | CPU |
-| 9 | I-cache misses (fill started) | pulse | `l1_icache.fill_requested` rising | CPU |
-| 10 | D-cache accesses | pulse | `dcache_req_valid && dcache_req_accepted` | CPU |
-| 11 | D-cache misses (fill started) | pulse | `l1_cache.fill_requested` rising | CPU |
-| 12 | Store queue full cycles | level | `storeq_count == STOREQ_DEPTH` | CPU |
-| 13 | TLB misses (page walks) | pulse | `paging_unit.walk_request` rising | CPU |
-| 14 | Prefetch page walks | pulse | paging FSM enters `PG_PF_WALKING` | CPU |
-| 15 | Page-walk cycles | level | walker busy | CPU |
-| 16 | Interrupts taken | pulse | `interrupt_at_boundary` | CPU |
-| 17 | x87 instructions | pulse | x87 issue | CPU |
-| 18 | x87 busy wait cycles | level | integer side waiting on x87 | CPU |
-| 19 | Faults and exceptions | pulse | `any_fault_issue` | CPU |
+| 8 | I-cache lookups | pulse | `icache_req_valid && icache_req_accepted` | CPU |
+| 9 | I-cache misses (fill started) | pulse | `l1_icache` enters `S_FILL` (includes uncached fetches) | CPU |
+| 10 | D-cache accesses | pulse, up to 2 | demand `dcache_req_valid && dcache_req_accepted` (not I/O, INTA or x87) plus `fast_store_valid && fast_store_accepted` | CPU |
+| 11 | D-cache misses (fill started) | pulse | `l1_cache` enters `S_FILL` (includes uncached reads) | CPU |
+| 12 | Store queue full cycles | level | `l1_cache.storeq_full` | CPU |
+| 13 | TLB misses (page walks) | pulse | `paging_unit.walk_request` (a one-cycle pulse) | CPU |
+| 14 | Prefetch page walks | pulse | `walk_request` while in `PG_PF_WALKING` | CPU |
+| 15 | Page-walk cycles | level | paging FSM in `PG_WALKING`, `PG_CROSS_WALK2` or `PG_PF_WALKING` | CPU |
+| 16 | Interrupts taken | pulse | `interrupt_entry` rising (INTR, NMI, single-step and debug traps) | CPU |
+| 17 | x87 instructions | pulse | `i_issue` with an ESC opcode (D8-DF) | CPU |
+| 18 | x87 busy wait cycles | level | `stall_x87_direct` | CPU |
+| 19 | Hardware-detected faults | pulse | `any_fault` rising: segment/protection #GP, #PF, divide overflow. Faults raised inside microcode (V86 IOPL #GP and others) are missed: z486 has no signal for them short of watching for jumps to the handler routines; deferred (2026-12-08). Cosim prints the reference's fault count beside it | CPU |
 | 32 | CPU memory requests | pulse | `ext_mem0_valid && ext_mem0_ready` | board |
 | 33 | CPU line reads (cache fills) | pulse | same, `ext_mem0_line_read` | board |
 | 34 | CPU memory writes | pulse | same, `ext_mem0_write` | board |
@@ -437,7 +438,7 @@ routine, so it can change if some program turns out to need `GenuineIntel`.
 | Phase | What | Needs CPU or system.sv change? |
 |---|---|---|
 | 0 (**done 2026-12-08**) | `pmu_core` + `pmu_link` in `pc_top` with board events (32-37, 40) and the `cpu_eip`/`cpu_cs`/`cpu_pe`/`cpu_vm` ports system.sv already exports. Time and memory-miss profiles of unmodified DOS programs over the debug UART. Host `live`, `log`, `profile` | No |
-| 1 | CPU event port (events 1-19) on our fork of z486_MiSTer; cosim instruction-count check | CPU fork |
+| 1 (**done 2026-12-08**) | CPU event port (events 1-19) on our fork of z486_MiSTer (`D:\git\z486_k325t`, branch `k325t`); cosim instruction-count check in every tier | CPU fork |
 | 2 | `pmu_iobus` at `IO_BASE` (default 8890h), `PMU.COM`, bare-metal benchmark set | system.sv branch: an external I/O window |
 | 3 | Overflow interrupt for software profiling; debugger clock-freeze tie-in | system.sv branch |
 | 3b | TSC in the PMU block; RDTSC, CPUID, EFLAGS.ID, minimal CR4 in the CPU; cosim harness support. CMPXCHG8B deferred | CPU fork |

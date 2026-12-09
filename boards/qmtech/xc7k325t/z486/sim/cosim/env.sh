@@ -5,7 +5,7 @@ COSIM_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Windows checkouts, seen from WSL.
 : "${Z486_MISTER_WIN:=/mnt/d/git/z486_MiSTer}"          # source of the Linux clone
-: "${Z486_CPU_SRC:=$Z486_MISTER_WIN/src/z486}"          # CPU RTL you edit (synced each run)
+: "${Z486_CPU_SRC:=/mnt/d/git/z486_k325t/src/z486}"    # CPU RTL you edit: our fork (synced each run)
 
 # Linux side (fast file system, LF line endings).
 : "${Z486_SIM_ROOT:=$HOME/z486_MiSTer}"                 # clone of z486_MiSTer

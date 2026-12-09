@@ -118,6 +118,15 @@ verdict() {   # tier, min issued, need prompt (0/1)
     [ -z "$why" ] && [ "$RES_CLEAN" != 1 ] && why="cosim did not finish cleanly (rc $RES_RC)"
     [ -z "$why" ] && [ "$RES_ISSUED" -lt "$min" ] && why="only $RES_ISSUED instructions (want >= $min)"
     [ -z "$why" ] && [ "$need_prompt" = 1 ] && [ "$RES_PROMPT" != 1 ] && why="no C:\\> prompt"
+    # PMU instructions event (our CPU fork's perf_ev) against the issue count
+    local pmu; pmu=$(grep -o 'PMU instructions .*' "$RES_LOG" | tail -1)
+    if [ -z "$why" ]; then
+        case "$pmu" in
+            *": match") ;;
+            "") why="no PMU instruction check in the log" ;;
+            *) why="PMU count: $pmu" ;;
+        esac
+    fi
     local result=PASS; [ -n "$why" ] && result="FAIL ($why)"
     say "$tier: $result, $RES_ISSUED instructions, ${RES_SECS}s, log $RES_LOG"
     if [ -n "$why" ]; then

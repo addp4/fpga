@@ -25,6 +25,7 @@ num = 1
 name = "instructions"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "Instructions issued (i_issue && !stall, the cosim issue count)"
 
 [[event]]
@@ -32,6 +33,7 @@ num = 2
 name = "stall_cycles"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Pipeline stall cycles"
 
 [[event]]
@@ -39,6 +41,7 @@ num = 3
 name = "ucode_cycles"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Cycles in a microcode routine"
 
 [[event]]
@@ -46,6 +49,7 @@ num = 4
 name = "halted_cycles"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Cycles halted (HLT)"
 
 [[event]]
@@ -53,6 +57,7 @@ num = 5
 name = "pq_flushes"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "Prefetch-queue flushes (taken jumps, calls, returns, far transfers)"
 
 [[event]]
@@ -60,6 +65,7 @@ num = 6
 name = "decode_starved"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Nothing to issue, not halted, no stall"
 
 [[event]]
@@ -67,6 +73,7 @@ num = 7
 name = "throttle_parked"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Cycles parked by the speed throttle"
 
 [[event]]
@@ -74,6 +81,7 @@ num = 8
 name = "icache_lookups"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "I-cache lookups"
 
 [[event]]
@@ -81,6 +89,7 @@ num = 9
 name = "icache_misses"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "I-cache fills started"
 
 [[event]]
@@ -88,6 +97,7 @@ num = 10
 name = "dcache_accesses"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "D-cache requests accepted"
 
 [[event]]
@@ -95,6 +105,7 @@ num = 11
 name = "dcache_misses"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "D-cache fills started"
 
 [[event]]
@@ -102,6 +113,7 @@ num = 12
 name = "storeq_full"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Store queue full cycles"
 
 [[event]]
@@ -109,6 +121,7 @@ num = 13
 name = "tlb_misses"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "Page walks requested"
 
 [[event]]
@@ -116,6 +129,7 @@ num = 14
 name = "pf_page_walks"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "Page walks for prefetch"
 
 [[event]]
@@ -123,6 +137,7 @@ num = 15
 name = "walk_cycles"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Page walker busy cycles"
 
 [[event]]
@@ -130,6 +145,7 @@ num = 16
 name = "interrupts"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "Interrupts taken"
 
 [[event]]
@@ -137,6 +153,7 @@ num = 17
 name = "x87_ops"
 kind = "pulse"
 where = "cpu"
+impl = true
 desc = "x87 instructions"
 
 [[event]]
@@ -144,6 +161,7 @@ num = 18
 name = "x87_wait_cycles"
 kind = "level"
 where = "cpu"
+impl = true
 desc = "Integer side waiting on the x87"
 
 [[event]]
@@ -151,7 +169,8 @@ num = 19
 name = "faults"
 kind = "pulse"
 where = "cpu"
-desc = "Faults and exceptions"
+impl = true
+desc = "Hardware-detected faults (segment/protection #GP, #PF, divide). Faults raised in microcode (e.g. V86 IOPL #GP) are not counted"
 
 [[event]]
 num = 32

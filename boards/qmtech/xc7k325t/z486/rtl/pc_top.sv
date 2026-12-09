@@ -246,6 +246,7 @@ ps2_kbd_responder #(.SYS_FREQ(SYS_FREQ)) keyboard (
 logic        cpu_pe, cpu_vm;
 logic [15:0] cpu_cs;
 logic [31:0] cpu_eip, cpu_cs_base;
+logic [63:0] cpu_perf_ev;      // CPU event port (our z486_MiSTer fork)
 
 system #(
     .SYS_FREQ        (SYS_FREQ),
@@ -408,6 +409,7 @@ system #(
     .cpu_cs             (cpu_cs),
     .cpu_eip            (cpu_eip),
     .cpu_cs_base        (cpu_cs_base),
+    .cpu_perf_ev        (cpu_perf_ev),
 
     .zsst_host_req_valid(),
     .zsst_host_req_ready(1'b0),
@@ -596,7 +598,7 @@ pmu_board_events pmu_events (
     .mem0_valid, .mem0_ready, .mem0_write, .mem0_line_read, .mem0_resp_valid,
     .mem0_line_resp_valid, .mem1_valid, .mem1_ready,
     .aux_rd(preload_done && pc_aux_rd), .aux_busy,
-    .cpu_pe, .cpu_vm, .cpu_cs,
+    .cpu_pe, .cpu_vm, .cpu_cs, .cpu_perf_ev,
     .ev(pmu_ev), .mode(pmu_mode));
 
 pmu_core #(.NCTR(10)) pmu (

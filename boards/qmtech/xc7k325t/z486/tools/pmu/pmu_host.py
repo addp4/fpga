@@ -206,6 +206,22 @@ def derived(names: dict[int, str], rate: dict[int, float]) -> list[str]:
     line = rate.get(by.get("mem_line_reads", -1))
     if line is not None:
         out.append(f"line fills {line * 16 / 1e6:.1f} MB/s")
+    # CPU events (phase 1)
+    get = lambda k: rate.get(by.get(k, -1))
+    ins = get("instructions")
+    if cyc and ins:
+        out.append(f"IPC {ins / cyc:.3f}  (CPI {cyc / ins:.2f})")
+    for acc, miss, lab in (("icache_lookups", "icache_misses", "I-cache"),
+                           ("dcache_accesses", "dcache_misses", "D-cache")):
+        a, m = get(acc), get(miss)
+        if a and m is not None:
+            out.append(f"{lab} miss rate {100 * m / a:.2f}%")
+    if cyc:
+        shares = [(k, get(k)) for k in ("stall_cycles", "ucode_cycles", "halted_cycles",
+                                        "decode_starved", "walk_cycles", "x87_wait_cycles")]
+        txt = ", ".join(f"{k} {100 * v / cyc:.1f}%" for k, v in shares if v is not None)
+        if txt:
+            out.append("cycle shares: " + txt)
     return out
 
 

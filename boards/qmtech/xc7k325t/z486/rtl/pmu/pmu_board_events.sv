@@ -26,11 +26,18 @@ module pmu_board_events
     input  logic        cpu_vm,
     input  logic [15:0] cpu_cs,
 
+    // CPU event port (system.sv cpu_perf_ev, our z486_MiSTer fork): events
+    // 1-31, 2 bits each at [2n+1:2n], already registered in the CPU
+    input  logic [63:0] cpu_perf_ev,
+
     output logic [PMU_NEV*PMU_INC_BITS-1:0] ev,
     output logic [4:0]  mode                    // {cpl3, cpl12, cpl0, v86, real}
 );
 
 localparam int IB = PMU_INC_BITS;
+if (IB != 2) begin : g_ib_check
+    $error("cpu_perf_ev carries 2-bit increments; PMU_INC_BITS must be 2");
+end
 
 wire mem0_acc = mem0_valid && mem0_ready;
 wire rd_acc   = mem0_acc && !mem0_write;
@@ -49,6 +56,7 @@ initial outstanding = '0;
 
 always_ff @(posedge clk) begin
     ev <= '0;
+    ev[IB +: 31*IB] <= cpu_perf_ev[63:2];                 // CPU events 1-31
     ev[PMU_EV_CYCLES*IB                +: IB] <= IB'(1);
     ev[PMU_EV_MEM_REQUESTS*IB          +: IB] <= IB'(mem0_acc);
     ev[PMU_EV_MEM_LINE_READS*IB        +: IB] <= IB'(mem0_acc && mem0_line_read);

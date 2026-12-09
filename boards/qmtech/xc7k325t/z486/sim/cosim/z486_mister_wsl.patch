@@ -41,10 +41,26 @@ index 975b28b..757b48e 100644
  uint32_t cosim_eflags(void) { return 0; }
  int cosim_at_rep_string(void) { return 0; }
 diff --git a/verilator/cosim_host.cpp b/verilator/cosim_host.cpp
-index 04c52ec..8bd8075 100644
+index 04c52ec..5904616 100644
 --- a/verilator/cosim_host.cpp
 +++ b/verilator/cosim_host.cpp
-@@ -222,7 +222,15 @@ bool process_issues() {
+@@ -56,6 +56,9 @@ void log_write(uint64_t t, uint32_t addr, uint8_t val, char port) {
+ }
+ uint64_t g_issued = 0, g_irqs = 0, g_stalls = 0, g_squashed = 0, g_resets = 0;
+ uint64_t g_cycles = 0, g_reset_cycles = 0, g_issue_raw = 0;
++uint64_t g_perf_insn = 0;   // PMU instructions event (k325t fork), checked against g_issue_raw
++uint64_t g_perf_fault = 0;  // PMU faults event (k325t fork)
++uint64_t g_ref_faults[32] = {};  // faults the reference delivered, by vector
+ 
+ void diverge(const char* what, uint64_t t) {
+     printf("%llu: COSIM DIVERGENCE: %s\n", (unsigned long long)t, what);
+@@ -217,12 +220,21 @@ bool process_issues() {
+             g_have_cur = false;
+             g_cur_restarted = false;
+             g_squash_ok = cosim_last_fault() >= 0;
++            if (g_squash_ok) g_ref_faults[cosim_last_fault() & 31]++;
+             cosim_adopt_flags(ev.eflags);
+         }
          // Compare the complete logical PC: an IRQ handler can have the same
          // offset as the interrupted code in a different segment. EIP alone
          // would run that code again before noticing the pending interrupt.
@@ -61,6 +77,44 @@ index 04c52ec..8bd8075 100644
          if (!same_pc() && !g_vectors.empty()) {
              int v = g_vectors.front();
              g_vectors.pop_front();
+@@ -254,6 +266,7 @@ bool process_issues() {
+                 diverge(r == COSIM_ERROR ? cosim_error() : msg, ev.t);
+                 return false;
+             }
++            g_ref_faults[cosim_last_fault() & 31]++;
+         }
+         g_squash_ok = false;
+         g_have_cur = true;
+@@ -285,6 +298,8 @@ bool cosim_host_cycle(uint64_t t) {
+     g_cycles++;
+     g_now = t;
+     if (tb.cosim_issue) g_issue_raw++;
++    if (tb.cosim_perf_insn) g_perf_insn++;
++    if (tb.cosim_perf_fault) g_perf_fault++;
+     if (!tb.cosim_cpu_reset_n) g_reset_cycles++;
+     if (bool(tb.cosim_x87_on) != g_x87_on) {
+         g_x87_on = tb.cosim_x87_on;
+@@ -432,6 +447,20 @@ void cosim_host_report() {
+     printf("cosim: %llu clocks, %llu in CPU reset, %llu issue pulses\n",
+            (unsigned long long)g_cycles, (unsigned long long)g_reset_cycles,
+            (unsigned long long)g_issue_raw);
++    // The PMU event is registered once, so it may trail by one at either end.
++    const uint64_t d = g_perf_insn > g_issue_raw ? g_perf_insn - g_issue_raw : g_issue_raw - g_perf_insn;
++    printf("cosim: PMU instructions %llu vs issue pulses %llu: %s\n",
++           (unsigned long long)g_perf_insn, (unsigned long long)g_issue_raw,
++           d <= 1 ? "match" : "MISMATCH");
++    uint64_t ref = 0;
++    std::string byvec;
++    for (int v = 0; v < 32; v++)
++        if (g_ref_faults[v]) {
++            ref += g_ref_faults[v];
++            byvec += " " + std::to_string(v) + ":" + std::to_string(g_ref_faults[v]);
++        }
++    printf("cosim: PMU faults %llu, reference faults %llu (by vector:%s)\n",
++           (unsigned long long)g_perf_fault, (unsigned long long)ref, byvec.empty() ? " none" : byvec.c_str());
+ }
+ 
+ namespace {
 diff --git a/verilator/gen_state_table.py b/verilator/gen_state_table.py
 index 64054d7..1e1ca81 100644
 --- a/verilator/gen_state_table.py
@@ -114,3 +168,25 @@ index 64054d7..1e1ca81 100644
          count += 1
  lines.append("}")
  out_path.write_text("\n".join(lines) + "\n")
+diff --git a/z486_mister_sim.sv b/z486_mister_sim.sv
+index 9909db4..dc065b7 100644
+--- a/z486_mister_sim.sv
++++ b/z486_mister_sim.sv
+@@ -126,6 +126,8 @@ module z486_mister_sim (
+ 	// stores, and DMA writes into guest memory.
+ 	output        cosim_cpu_reset_n,
+ 	output        cosim_issue,
++	output        cosim_perf_insn,   // PMU event 1 (k325t fork), one cycle after cosim_issue
++	output        cosim_perf_fault,  // PMU event 19 (k325t fork)
+ 	output [31:0] cosim_issue_eip,
+ 	output logic [15:0] cosim_issue_cs,
+ 	output [31:0] cosim_ecx,
+@@ -1032,6 +1034,8 @@ assign debug_first_instruction_o = debug_first_instruction;
+ // Co-simulation taps (verilator/cosim_host.cpp).
+ assign cosim_cpu_reset_n      = system_i.z486_cpu.reset_n;
+ assign cosim_issue            = system_i.z486_cpu.i_issue && !system_i.z486_cpu.stall;
++assign cosim_perf_insn        = system_i.z486_cpu.perf_ev[2];
++assign cosim_perf_fault       = system_i.z486_cpu.perf_ev[2*19];
+ assign cosim_issue_eip        = system_i.z486_cpu.EIP;
+ // IRET's last micro-op can write CS on the same edge that issues the target.
+ // Like EIP, the logical issue PC must include that pending write, not dbg_cs.

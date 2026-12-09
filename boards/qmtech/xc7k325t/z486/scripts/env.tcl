@@ -1,24 +1,28 @@
 # Shared settings for every build script. Source this first.
 #
 # CPU sources come from the z486 CPU repo checked out as a submodule of
-# z486_MiSTer (newer than the copy under z486_XL/deps). Override with the
-# Z486_CPU_DIR environment variable to try another checkout.
+# z486_MiSTer. Our fork (z486_k325t, branch k325t: PMU event port and later
+# CPU changes) is preferred; pc_top needs its cpu_perf_ev port. Override with
+# the Z486_CPU_DIR environment variable to try another checkout.
 
 set proj_dir [file normalize [file join [file dirname [info script]] ..]]
 
 if {[info exists ::env(Z486_CPU_DIR)]} {
     set cpu_dir [file normalize $::env(Z486_CPU_DIR)]
 } else {
-    # Look for a z486_MiSTer checkout beside this repo or any parent folder
-    # (D:/git/z486_MiSTer next to D:/git/fpga).
+    # Look for a checkout beside this repo or any parent folder
+    # (D:/git/z486_k325t next to D:/git/fpga), the fork first.
     set cpu_dir ""
-    set dir $proj_dir
-    while {1} {
-        set try [file join $dir z486_MiSTer src z486]
-        if {[file exists [file join $try z486.sv]]} { set cpu_dir $try; break }
-        set parent [file dirname $dir]
-        if {$parent eq $dir} break
-        set dir $parent
+    foreach repo {z486_k325t z486_MiSTer} {
+        set dir $proj_dir
+        while {1} {
+            set try [file join $dir $repo src z486]
+            if {[file exists [file join $try z486.sv]]} { set cpu_dir $try; break }
+            set parent [file dirname $dir]
+            if {$parent eq $dir} break
+            set dir $parent
+        }
+        if {$cpu_dir ne ""} break
     }
 }
 if {![file exists [file join $cpu_dir z486.sv]]} {
