@@ -211,7 +211,7 @@ def derived(names: dict[int, str], rate: dict[int, float]) -> list[str]:
     ins = get("instructions")
     if cyc and ins:
         out.append(f"IPC {ins / cyc:.3f}  (CPI {cyc / ins:.2f})")
-    for acc, miss, lab in (("icache_lookups", "icache_misses", "I-cache"),
+    for acc, miss, lab in (("icache_accesses", "icache_misses", "I-cache"),
                            ("dcache_accesses", "dcache_misses", "D-cache")):
         a, m = get(acc), get(miss)
         if a and m is not None:

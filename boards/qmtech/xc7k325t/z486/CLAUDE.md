@@ -134,6 +134,7 @@ full design (`docs/platforms.md`). Kria K26 / z86 are out of scope for now.
 | `sim/run_tb_kbd.sh` | xsim: `uart_keyboard` (ASCII to PS/2 set 2: shift, Ctrl, arrows, ESC) | none |
 | `sim/run_tb_pmu.sh` | xsim: `pmu_core` + `pmu_link` with known event patterns; the TX bytes are decoded by `sim/check_tb_pmu.py` with the host tool's own decoder; exit 0 = PASS. Also fails if `pmu_pkg.sv` is stale | none |
 | `tools/pmu/pmu_host.py` | **PMU host tool** over the debug UART (close the terminal first): `info`, `set N EVENT`, `live`, `log FILE`, `profile` (hardware EIP sampling), `read`/`write`/`off`. Design: `docs/pmu.md` | `[--port COM3] [--baud 1000000] <cmd>` |
+| `tools/pmu/bench.py` | **IPC microbenchmarks**: builds `firmware/bench.asm` into BENCH.COM, types it into FreeDOS DEBUG over the UART keyboard (~55 s), runs it and reports IPC, CPI and cycle shares per kernel from the PMU counters between the `@B`/`@E` markers it writes to port 402h. Board at the DOS prompt, port free | `[--save] [--no-load] [--build-only]` |
 | `tools/pmu/gen_pkg.py` | Regenerate `rtl/pmu/pmu_pkg.sv` after editing `tools/pmu/events.toml` | `[--check]` |
 | `scripts/ila_capture.tcl` | Load an ILA build, arm, save samples as CSV (trigger: `stuck`, `addr_ge:H`, `qaddr_ge:H`, `any:S`) | `<file.bit> <out.csv> [timeout_s] [trigger]` |
 | `sim/cosim/run_cosim.sh` | **CPU regression**: z486 vs 86Box in lockstep (WSL2). Syncs CPU RTL from the fork `D:\git\z486_k325t\src\z486`, rebuilds, runs tiers; each tier also checks the PMU instructions event against the issue count; exit 0 = all passed; results to `reports/cosim_runs.log`. Run `quick` after every CPU change. See `sim/cosim/README.md` | `quick` (~4 min) \| `full` \| `smoke pmode prompt dos boot baseline`, `--no-sync`, `--keep-going` |
@@ -260,6 +261,20 @@ keeping into `reports/`.
   microcode) and the PMU counts 0; counting those would mean watching for
   jumps to the microcode handler routines, so it is deferred (user,
   2026-12-08). JemmEx's ring-0 time at the prompt is INT reflection, not faults.
+- 2026-12-08, `tools/pmu/bench.py` (`reports/bench_2026-12-08.txt`): from
+  cache, the pipeline runs at 1 instruction/cycle for NOP, ALU reg-reg,
+  MOV imm, loads and stores (IPC 0.985 with the loop overhead). An operand
+  size prefix costs 1 cycle (ADD r32 2 cycles), ADD r16,[mem] takes 3 (486:
+  2), a taken JMP 3 (decode-starved 4%), PUSH+POP 3 for the pair, MUL r16
+  11.7 (all microcode). A 5-instruction byte-checksum loop: IPC 0.714
+  (7 cycles, the same as a 486). So the 0.215 IPC at the idle prompt comes
+  from that code (microcoded instructions, uncached ROM), not the pipeline.
+  Event 10 (`dcache_accesses`) counted stores but not loads served by the
+  VIPT probe path, so it read 0 for loads. Fixed on the fork 2026-12-09
+  (adds `vipt_issue_load`, the RMW read probe and `ucrd_take`): cosim quick
+  passes; `build_pc.tcl 75 0 core` WNS +0.077, WHS +0.012;
+  `check_debug_uart.py` passes; the bench now shows 0.992 accesses per
+  instruction for loads, stores and PUSH/POP, 0.200 for the checksum loop.
 
 ## Rules
 

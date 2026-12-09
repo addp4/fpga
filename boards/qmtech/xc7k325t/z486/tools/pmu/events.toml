@@ -78,11 +78,11 @@ desc = "Cycles parked by the speed throttle"
 
 [[event]]
 num = 8
-name = "icache_lookups"
+name = "icache_accesses"
 kind = "pulse"
 where = "cpu"
 impl = true
-desc = "I-cache lookups"
+desc = "I-cache accesses"
 
 [[event]]
 num = 9
@@ -98,7 +98,7 @@ name = "dcache_accesses"
 kind = "pulse"
 where = "cpu"
 impl = true
-desc = "D-cache requests accepted"
+desc = "D-cache accesses: demand requests, fast stores and VIPT-path reads (loads, RMW reads, microcode reads)"
 
 [[event]]
 num = 11

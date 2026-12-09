@@ -16,3 +16,6 @@
 2026-12-08 18:07:37	prompt	PASS	62ae68e-dirty	216502	4s	c1b99f3-dirty
 2026-12-08 19:50:22	pmode	PASS	eb5c0af-dirty	8937649	117s	c1b99f3-dirty
 2026-12-08 19:50:28	prompt	PASS	eb5c0af-dirty	216599	5s	c1b99f3-dirty
+2026-12-09 00:06:47	smoke	PASS	eb5c0af-dirty	2670366	72s	c1b99f3-dirty
+2026-12-09 00:09:09	pmode	PASS	eb5c0af-dirty	8937649	140s	c1b99f3-dirty
+2026-12-09 00:09:15	prompt	PASS	eb5c0af-dirty	216599	4s	c1b99f3-dirty
